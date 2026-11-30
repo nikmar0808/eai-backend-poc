@@ -18,8 +18,11 @@ from pathlib import Path
 
 API = "/apis/registry/v3"
 # What is registered: (group, artifact id, schema file). The artifact id follows the "<topic>-value" convention that
-# Kafka serializers use to find a topic's value schema.
-SCHEMAS = [("default", "meter-readings-stored-value", "docs/api/events/readings-stored.schema.json")]
+# Kafka serializers use to find a topic's value schema. One line per event type (Stage 2b added the second).
+SCHEMAS = [
+    ("default", "meter-readings-stored-value", "docs/api/events/readings-stored.schema.json"),
+    ("default", "grid-alerts-value", "docs/api/events/voltage-excursion-detected.schema.json"),
+]
 RULES = [("VALIDITY", "FULL"), ("COMPATIBILITY", "BACKWARD")]
 
 

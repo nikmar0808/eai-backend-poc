@@ -1,14 +1,21 @@
 asyncapi: 3.0.0
 info:
   title: EAI meter-reading events
-  version: 1.0.0
+  version: 1.1.0
   description: |
     Events published by python-validator after it stores meter readings. Written first (contract-first), like the
-    REST contracts beside this file. The payload's JSON Schema is also registered in the schema registry as
-    default/meter-readings-stored-value, where its BACKWARD compatibility rule refuses a breaking change.
+    REST contracts beside this file. Each payload's JSON Schema is also registered in the schema registry under
+    default/<topic>-value, where its BACKWARD compatibility rule refuses a breaking change.
 
-    The event leaves the service through a transactional outbox: the row is written in the readings' own transaction,
-    and Debezium publishes it to Kafka. Delivery is at least once, so consumers must skip an event_id they have seen.
+    Two event types, one per business fact, each on a topic of its own (POC 4, Stage 2b):
+      ReadingsStored            every batch that stored at least one reading
+      VoltageExcursionDetected  a batch in which a stored reading's voltage is outside 207-253 V
+    A batch can produce both. They are written in the readings' own transaction, so both exist once it commits,
+    but they are separate messages on separate topics, with separate keys: a consumer must not expect to read them
+    together or in a given order.
+
+    The events leave the service through a transactional outbox, and Debezium publishes them to Kafka. Delivery is
+    at least once, so consumers must skip an event_id they have seen.
   contact:
     name: eai-backend-poc
     url: https://github.com/nikmar0808/eai-backend-poc
@@ -37,6 +44,24 @@ channels:
           retention.ms: 604800000
           cleanup.policy: [delete]
         bindingVersion: 0.5.0
+  gridAlerts:
+    address: grid-alerts
+    title: Grid alerts
+    description: |
+      One event per stored batch with at least one reading outside the safe voltage band. Key = grid_zone, so one
+      zone's alerts stay in order for grid operations, whichever meters raised them.
+    messages:
+      voltageExcursionDetected:
+        $ref: '#/components/messages/VoltageExcursionDetected'
+    bindings:
+      kafka:
+        topic: grid-alerts
+        partitions: 3
+        replicas: 1
+        topicConfiguration:
+          retention.ms: 604800000
+          cleanup.policy: [delete]
+        bindingVersion: 0.5.0
 
 operations:
   publishReadingsStored:
@@ -47,6 +72,14 @@ operations:
       $ref: '#/channels/meterReadingsStored'
     messages:
       - $ref: '#/channels/meterReadingsStored/messages/readingsStored'
+  publishVoltageExcursionDetected:
+    action: send
+    title: Publish voltage excursion detected
+    summary: python-validator announces stored readings whose voltage is outside the safe band, in the same transaction.
+    channel:
+      $ref: '#/channels/gridAlerts'
+    messages:
+      - $ref: '#/channels/gridAlerts/messages/voltageExcursionDetected'
 
 components:
   messages:
@@ -84,3 +117,37 @@ components:
             readings:
               - { timestamp: '2026-11-25T00:00:00Z', kwh_value: 1.5, voltage: 231.0 }
               - { timestamp: '2026-11-25T00:15:00Z', kwh_value: 1.2, voltage: null }
+    VoltageExcursionDetected:
+      name: VoltageExcursionDetected
+      title: Voltage excursion detected
+      summary: The stored readings of one batch whose voltage is outside the safe band, with the band itself.
+      contentType: application/json
+      headers:
+        type: object
+        required: [id, type]
+        properties:
+          id:
+            type: string
+            description: The event_id again, set by the outbox router.
+          type:
+            type: string
+            const: VoltageExcursionDetected
+      payload:
+        $ref: './events/voltage-excursion-detected.schema.json'
+      bindings:
+        kafka:
+          key:
+            type: string
+            description: The grid_zone.
+          bindingVersion: 0.5.0
+      examples:
+        - name: one-low-reading
+          summary: One reading below the band
+          payload:
+            event_id: 0b7c2e8a-3d41-4f6e-9a12-5c6d7e8f9a0b
+            occurred_at: '2026-11-25T04:30:12.345678Z'
+            grid_zone: SOUTH-01
+            meter_id: MTR-0001
+            band: { min_voltage: 207.0, max_voltage: 253.0 }
+            readings:
+              - { timestamp: '2026-11-25T00:15:00Z', voltage: 199.5 }

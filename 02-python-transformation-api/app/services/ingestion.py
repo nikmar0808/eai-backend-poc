@@ -11,8 +11,8 @@ from sqlalchemy.orm import Session
 from app.database.models import READING_KEY, IdempotencyKeyRecord, OutboxRecord, SmartMeterIntervalRecord
 from app.schemas.meter import SmartMeterPayload
 from app.schemas.responses import AnalyticsSummary, TransformMetadata, TransformResponse
-# POC 4: the two fixed values of every outbox row, and the function that builds the event (events.py).
-from app.services.events import AGGREGATE_TYPE, EVENT_TYPE, readings_stored_event
+# POC 4: each event type's outbox values, and the functions that build the events (events.py).
+from app.services.events import READINGS_STORED, VOLTAGE_EXCURSION, readings_stored_event, voltage_excursion_event
 
 
 class IdempotencyConflict(Exception):
@@ -22,7 +22,7 @@ class IdempotencyConflict(Exception):
 def store_readings(db: Session, payload: SmartMeterPayload, idempotency_key: str | None = None) -> TransformResponse:
     """Store the batch in one transaction; with a key, a repeated request gets the first answer and changes nothing.
 
-    The key, the readings, the outbox event and the answer are all written in one transaction, so they commit together
+    The key, the readings, the outbox events and the answer are all written in one transaction, so they commit together
     or not at all. If the process dies midway, the key is gone too, and the client's retry simply does the work.
     """
     if idempotency_key is None:
@@ -64,7 +64,7 @@ def _answer_of_the_first_request(db: Session, idempotency_key: str, request_hash
 
 
 def _store(db: Session, payload: SmartMeterPayload) -> TransformResponse:
-    """Insert the batch's new readings and, if any went in, their event; summarise the batch. Does not commit.
+    """Insert the batch's new readings and, if any went in, their events; summarise the batch. Does not commit.
 
     A reading whose meter and moment are already stored is left as it is, whatever value it carries: the first value
     stands. ON CONFLICT DO NOTHING makes that safe when two requests arrive together, and RETURNING lists only the
@@ -96,7 +96,7 @@ def _store(db: Session, payload: SmartMeterPayload) -> TransformResponse:
     )
     stored = db.execute(statement).all()               # runs the INSERT; .all() = the RETURNING rows, as a list
     if stored:                        # nothing new stored (only duplicates): no event, because nothing happened
-        _write_event(db, payload, stored)              # same session, so the same transaction as the INSERT above
+        _write_events(db, payload, stored)             # same session, so the same transaction as the INSERT above
 
     saved = len(stored)                                # as before: the answer counts the rows really stored
     total_intervals = len(payload.readings)
@@ -116,24 +116,41 @@ def _store(db: Session, payload: SmartMeterPayload) -> TransformResponse:
     )
 
 
-def _write_event(db: Session, payload: SmartMeterPayload, stored: Sequence[Any]) -> None:
-    """One outbox row for the readings just stored, in the same transaction. Does not commit.
+def _write_events(db: Session, payload: SmartMeterPayload, stored: Sequence[Any]) -> None:
+    """The outbox rows for the readings just stored, in the same transaction. Does not commit.
 
-    occurred_at is the rows' created_at: PostgreSQL's now(), the moment this transaction started, so the event says
+    Always one ReadingsStored row; and one VoltageExcursionDetected row as well when a stored reading is outside the
+    band (Stage 2b). One business fact each, so two rows, not one row with two meanings. Each gets its own event ID.
+
+    occurred_at is the rows' created_at: PostgreSQL's now(), the moment this transaction started, so both events say
     exactly when the readings were stored. Every row of one INSERT has the same value.
-    (J2EE comparison: a second insert inside the same container-managed transaction as the first.)
+    (J2EE comparison: further inserts inside the same container-managed transaction as the first.)
     """
-    event_id = uuid.uuid4()           # a new random UUID: the event's identity, used by consumers to skip a repeat
-    # The event dict (events.py). stored[0].created_at: every stored row has the same value, so the first one will do.
-    event = readings_stored_event(event_id, stored[0].created_at, payload.meter_id, payload.grid_zone, stored)
+    stored_at = stored[0].created_at                   # every stored row has the same value, so the first one will do
+    readings_event_id = uuid.uuid4()                   # a new random UUID per event: consumers skip a repeat by it
+    _insert_outbox(
+        db, readings_event_id, READINGS_STORED, payload.meter_id,          # key: the meter
+        readings_stored_event(readings_event_id, stored_at, payload.meter_id, payload.grid_zone, stored),
+    )
+    excursion_event_id = uuid.uuid4()
+    excursion = voltage_excursion_event(excursion_event_id, stored_at, payload.meter_id, payload.grid_zone, stored)
+    if excursion is not None:                          # only when a stored reading is outside the band
+        _insert_outbox(db, excursion_event_id, VOLTAGE_EXCURSION, payload.grid_zone, excursion)  # key: the zone
+    # No commit here: store_readings commits once, for the readings, the events and the key together. If anything
+    # fails before that, the route's rollback() (transform.py) removes all of it.
+
+
+def _insert_outbox(
+    db: Session, event_id: uuid.UUID, kind: tuple[str, str], aggregate_id: str, event: dict[str, Any]
+) -> None:
+    """One outbox row. kind is (aggregatetype, type) from events.py; aggregate_id becomes the Kafka key."""
+    aggregate_type, event_type = kind                  # unpack the pair: the topic, and the event's type
     db.execute(
         insert(OutboxRecord).values(                   # INSERT INTO outbox (id, aggregatetype, ...) VALUES (...)
             id=event_id,                               # the same UUID as the payload's event_id
-            aggregatetype=AGGREGATE_TYPE,              # 'meter-readings'
-            aggregateid=payload.meter_id,              # the meter: the Kafka key in Stage 3
-            type=EVENT_TYPE,                           # 'ReadingsStored'
+            aggregatetype=aggregate_type,              # the topic the connector routes the event to (Stage 3)
+            aggregateid=aggregate_id,                  # the Kafka key
+            type=event_type,                           # becomes the Kafka header "type"
             payload=event,                             # the dict; SQLAlchemy turns it into JSON for the jsonb column
         )                                              # created_at is not given: the database fills it (now())
     )
-    # No commit here: store_readings commits once, for the readings, the event and the key together. If anything
-    # fails before that, the route's rollback() (transform.py) removes all of it.
