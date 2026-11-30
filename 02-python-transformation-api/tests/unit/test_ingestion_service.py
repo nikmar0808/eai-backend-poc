@@ -22,6 +22,10 @@ voltage, created_at), because the event is built from them. The first test used 
 once". That was a check of the old design, not of a behaviour anyone relies on: what it protected is "one statement
 for the whole batch, not one per reading", and that is still checked, on the first call. The outbox insert is the
 second call, and a new test checks that a batch of only duplicates runs no second statement.
+
+Changed in Stage 2b. A batch with a stored reading outside the voltage band writes a second event, so a third
+statement: a new test checks it, and that it is keyed by the grid zone. The first test also checks the outbox row's
+aggregatetype, which now names the topic the event is routed to.
 """
 from datetime import datetime, timezone            # POC 4: the stand-in rows' created_at
 from types import SimpleNamespace                  # POC 4: a plain object with named attributes, a stand-in row
@@ -50,17 +54,29 @@ def two_readings() -> SmartMeterPayload:
     )
 
 
-def session_inserting(rows: int) -> MagicMock:
-    """A stand-in session whose INSERT reports that the first `rows` readings of two_readings() went in.
+def one_low_reading() -> SmartMeterPayload:
+    """A validated payload with one reading below the safe band (207 V), so an excursion (Stage 2b)."""
+    return SmartMeterPayload.model_validate(
+        {
+            "meter_id": "MTR-POC2-002",
+            "grid_zone": "ZONE-B",
+            "readings": [{"timestamp": "2026-10-09T01:00:00Z", "kwh_value": 0.5, "voltage": 199.5}],
+        }
+    )
 
-    Each reported row has the attributes of a real RETURNING row: timestamp, kwh_value, voltage, created_at.
+
+def session_inserting(rows: int, payload: SmartMeterPayload | None = None) -> MagicMock:
+    """A stand-in session whose INSERT reports that the first `rows` readings of the payload went in.
+
+    The payload defaults to two_readings(). Each reported row has the attributes of a real RETURNING row: timestamp,
+    kwh_value, voltage, created_at.
     """
     db = MagicMock()
     # readings[:rows] is a slice: the first `rows` readings. 0 = everything was a repeat, 2 = everything was new.
-    # Every call to db.execute(...).all() returns this list; the outbox insert's result is simply never used.
+    # Every call to db.execute(...).all() returns this list; the outbox inserts' results are simply never used.
     db.execute.return_value.all.return_value = [
         SimpleNamespace(timestamp=r.timestamp, kwh_value=r.kwh_value, voltage=r.voltage, created_at=STORED_AT)
-        for r in two_readings().readings[:rows]
+        for r in (payload or two_readings()).readings[:rows]       # `or`: the given payload, else two_readings()
     ]
     return db
 
@@ -80,9 +96,24 @@ def test_one_statement_holds_the_batch_and_one_more_writes_the_event():         
     # The SECOND call: the outbox INSERT, and what it would write.
     event = db.execute.call_args_list[1].args[0].compile(dialect=postgresql.dialect())
     assert str(event).startswith("INSERT INTO outbox")
+    assert event.params["aggregatetype"] == "meter-readings-stored"    # the topic it is routed to (Stage 2b)
     assert event.params["aggregateid"] == "MTR-POC2-001"
     assert len(event.params["payload"]["readings"]) == 2    # the payload parameter is still the Python dict here
     db.commit.assert_called_once()                       # one transaction for the batch and its event
+
+
+def test_an_excursion_writes_a_second_event_keyed_by_the_grid_zone():            # Stage 2b
+    db = session_inserting(1, one_low_reading())
+
+    store_readings(db, one_low_reading())
+
+    assert db.execute.call_count == 3                    # the batch, ReadingsStored, VoltageExcursionDetected
+    alert = db.execute.call_args_list[2].args[0].compile(dialect=postgresql.dialect())
+    assert alert.params["aggregatetype"] == "grid-alerts"
+    assert alert.params["aggregateid"] == "ZONE-B"       # the key is the grid zone, not the meter
+    assert alert.params["type"] == "VoltageExcursionDetected"
+    assert alert.params["payload"]["readings"] == [{"timestamp": "2026-10-09T01:00:00Z", "voltage": 199.5}]
+    db.commit.assert_called_once()                       # still one transaction for all of it
 
 
 def test_nothing_stored_means_no_event():
