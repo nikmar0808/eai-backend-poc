@@ -1,8 +1,9 @@
 # Layered over the other two files:
 #   $env:COMPOSE_FILE = 'docker-compose.dev.yml;docker-compose.security.yml;docker-compose.events.yml'
 # Adds Kafka (one broker, KRaft), a one-shot job that creates the topics, and Kafbat UI (Stage 0); the schema
-# registry (Stage 1); and change data capture from the outbox (Stage 3): PostgreSQL's logical decoding, a Debezium
-# user, Kafka Connect with the Debezium connector, and a job that registers the connector.
+# registry (Stage 1); change data capture from the outbox (Stage 3): PostgreSQL's logical decoding, a Debezium
+# user, Kafka Connect with the Debezium connector, and a job that registers the connector; and usage-service (Stage 4),
+# a consumer of meter-readings-stored with its own database and outbox, read by a second connector.
 # The network eai-mesh is defined in docker-compose.dev.yml; Compose merges the files.
 
 volumes:
@@ -87,7 +88,7 @@ services:
     depends_on:
       kafka: { condition: service_healthy }
       kafka-topics: { condition: service_completed_successfully }   # the topics exist before the page shows them
-      # Stage 3: the connector is registered before the page shows it. Also the dependent that makes "up --wait"
+      # Stage 3: the connectors are registered before the page shows them. Also the dependent that makes "up --wait"
       # wait for connector-register to finish, instead of stopping at its exit.
       connector-register: { condition: service_completed_successfully }
     networks: [eai-mesh]
@@ -208,8 +209,8 @@ services:
         limits:
           memory: 1g
 
-  # Stage 3. A one-shot job, like schema-register: creates or updates the outbox connector from
-  # debezium/outbox-connector.json and waits until it runs, then exits with 0.
+  # Stage 3. A one-shot job, like schema-register: creates or updates every connector of debezium/*-connector.json
+  # (Stage 4: two) and waits until each runs, then exits with 0.
   connector-register:
     image: python:3.14-slim
     restart: "no"
@@ -220,4 +221,78 @@ services:
       - ./scripts:/repo/scripts:ro
     depends_on:
       kafka-connect: { condition: service_healthy }
+      # Stage 4: usage-service's connector needs its database's grants and publication, made after its migrations.
+      debezium-usage-setup: { condition: service_completed_successfully }
+    networks: [eai-mesh]
+
+  # Stage 4. A one-shot job: creates usage-service's own database usage and its owner usage_app
+  # (03-java-usage-service/setup/create-database.sql), then exits. Same pattern as debezium-db-setup.
+  usage-db-setup:
+    image: postgres:16-alpine          # for its psql client
+    restart: "no"
+    environment:
+      PGHOST: postgres-db
+      PGUSER: smart_meter_admin        # the server's administrator: only it may create databases and roles here
+      PGDATABASE: smart_meter_warehouse
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set in .env}
+      USAGE_DB_PASSWORD: ${USAGE_DB_PASSWORD:?set in .env}            # usage_app's password, from .env
+    # $$ is a literal $ in a Compose file: the shell expands it and hands it to psql as the variable usage_password.
+    command: ["sh", "-c", "psql -v ON_ERROR_STOP=1 -v usage_password=\"$$USAGE_DB_PASSWORD\" -f /scripts/create-database.sql"]
+    volumes:
+      - ./03-java-usage-service/setup/create-database.sql:/scripts/create-database.sql:ro
+    depends_on:
+      postgres-db: { condition: service_healthy }
+    networks: [eai-mesh]
+
+  # Stage 4. usage-service: consumes meter-readings-stored (group usage-service), keeps daily totals in its own
+  # database, and writes UsageThresholdExceeded to its own outbox when a meter's day crosses the threshold.
+  usage-service:
+    build: { context: ./03-java-usage-service, dockerfile: Dockerfile }
+    restart: always
+    environment:
+      USAGE_DB_HOST: postgres-db                     # the database server's name on eai-mesh; the service builds its JDBC URL
+      USAGE_DB_USER: usage_app
+      USAGE_DB_PASSWORD: ${USAGE_DB_PASSWORD:?set in .env}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:19092           # the INTERNAL door
+      USAGE_THRESHOLD_KWH: "10.0"                    # the day's threshold per meter, in kWh
+      TZ: Asia/Kolkata
+      # The JVM's zone by its current name (the JDBC driver passes it to PostgreSQL), and a heap sized from the
+      # container's memory limit instead of the machine's.
+      JAVA_TOOL_OPTIONS: -Duser.timezone=Asia/Kolkata -XX:MaxRAMPercentage=75
+    ports: ["127.0.0.1:8084:8084"]                   # the read endpoint and /actuator/health, on this machine only
+    depends_on:
+      usage-db-setup: { condition: service_completed_successfully }   # its database and user exist
+      kafka: { condition: service_healthy }
+      kafka-topics: { condition: service_completed_successfully }     # meter-readings-stored exists
+    networks: [eai-mesh]
+    healthcheck:
+      # Spring Boot's health endpoint: UP once the application has started and its database answers.
+      # BusyBox wget, as in the gateway: exit code non-zero on any HTTP error, including 503 (DOWN).
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8084/actuator/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
+    deploy:
+      resources:
+        limits:
+          memory: 768m
+
+  # Stage 4. A one-shot job: lets Debezium read usage-service's outbox (debezium/setup-usage-db.sql). After
+  # usage-service is healthy, because its Flyway migrations create the outbox table; after debezium-db-setup,
+  # because that job creates the role debezium.
+  debezium-usage-setup:
+    image: postgres:16-alpine
+    restart: "no"
+    environment:
+      PGHOST: postgres-db
+      PGUSER: smart_meter_admin
+      PGDATABASE: usage                # this time connected to usage-service's database
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set in .env}
+    command: ["psql", "-v", "ON_ERROR_STOP=1", "-f", "/scripts/setup-usage-db.sql"]
+    volumes:
+      - ./debezium/setup-usage-db.sql:/scripts/setup-usage-db.sql:ro
+    depends_on:
+      usage-service: { condition: service_healthy }
+      debezium-db-setup: { condition: service_completed_successfully }
     networks: [eai-mesh]

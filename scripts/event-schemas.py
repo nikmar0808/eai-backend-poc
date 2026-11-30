@@ -22,6 +22,7 @@ API = "/apis/registry/v3"
 SCHEMAS = [
     ("default", "meter-readings-stored-value", "docs/api/events/readings-stored.schema.json"),
     ("default", "grid-alerts-value", "docs/api/events/voltage-excursion-detected.schema.json"),
+    ("default", "usage-alerts-value", "docs/api/events/usage-threshold-exceeded.schema.json"),   # Stage 4, usage-service
 ]
 RULES = [("VALIDITY", "FULL"), ("COMPATIBILITY", "BACKWARD")]
 

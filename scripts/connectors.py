@@ -1,4 +1,4 @@
-"""Talks to Kafka Connect's REST API (POC 4, Stage 3; v1.2 routes each event type to its own topic). Stdlib only.
+"""Talks to Kafka Connect's REST API (POC 4, Stage 3; Stage 4 adds usage-service's connector). Stdlib only.
 
   register URL      Creates or updates every connector of this repository (debezium/*-connector.json), then waits
                     until each one and its task report RUNNING. Safe to run again: PUT .../config with the same
@@ -21,7 +21,12 @@ import urllib.request                          # the HTTP client of the standard
 from pathlib import Path
 
 # (connector name, file). The name is how Kafka Connect, Kafbat UI and the commands below refer to it.
-CONNECTORS = [("outbox-connector", "debezium/outbox-connector.json")]
+# One connector per source database, each with its own slot (Stage 4, lesson A7): python-validator's outbox in
+# smart_meter_warehouse, and usage-service's outbox in usage. Both run in the same Kafka Connect worker.
+CONNECTORS = [
+    ("outbox-connector", "debezium/outbox-connector.json"),
+    ("usage-outbox-connector", "debezium/usage-outbox-connector.json"),
+]
 
 # Every key a connector file may use, with what it means. Kept beside the code that sends the file.
 EXPLAINED = {
@@ -29,31 +34,41 @@ EXPLAINED = {
     "tasks.max": "How many tasks (worker threads) may run it. A PostgreSQL slot has one reader, so 1.",
     "database.hostname": "Where PostgreSQL is: its Compose service name.",
     "database.port": "PostgreSQL's port inside the Compose network.",
-    "database.dbname": "The database whose change log is read.",
-    "database.user": "The role made for Debezium by debezium/setup-db.sql: LOGIN, REPLICATION, SELECT on outbox.",
+    "database.dbname": "The database whose outbox is read: smart_meter_warehouse (python-validator) or usage "
+                       "(usage-service). A slot and a publication belong to one database, so one connector each.",
+    "database.user": "The role made for Debezium by debezium/setup-db.sql: LOGIN, REPLICATION, SELECT on outbox. "
+                     "debezium/setup-usage-db.sql grants it the same on usage-service's database.",
     "database.password": "${env:...}: Kafka Connect's EnvVarConfigProvider fills it in from the worker's environment "
                          "when the task starts, so the password is never stored in Kafka Connect's config topic, never "
                          "shown by its REST API, and never in this repository.",
-    "topic.prefix": "A short name for this source. Debezium uses it in its own names; the outbox router below "
-                    "chooses the real topic, so no topic called eai.* is ever written.",
+    "topic.prefix": "A short name for this source, different for each connector (eai, usage). Debezium uses it in "
+                    "its own names and in its saved place in connect-offsets; the outbox router below chooses the real "
+                    "topic, so no topic called eai.* or usage.* is ever written.",
     "plugin.name": "How PostgreSQL decodes its WAL for readers. pgoutput is built into PostgreSQL 10 and later: "
                    "nothing to install.",
-    "slot.name": "The replication slot: PostgreSQL's bookmark for this reader. WAL is kept until it has been read.",
-    "publication.name": "The publication made by debezium/setup-db.sql: which tables and which operations are sent.",
+    "slot.name": "The replication slot: PostgreSQL's bookmark for this reader. WAL is kept until it has been read. "
+                 "Each connector has its own: debezium_outbox and debezium_usage_outbox.",
+    "publication.name": "The publication made by debezium/setup-db.sql (dbz_outbox) or debezium/setup-usage-db.sql "
+                        "(dbz_usage_outbox): which tables and which operations are sent.",
     "publication.autocreate.mode": "disabled: use the existing publication. Creating one needs table ownership, "
                                    "which the debezium role deliberately does not have.",
     "table.include.list": "Capture only the outbox table (schema.table).",
-    "snapshot.mode": "no_data: do not copy rows already in the table when the connector first starts; publish only "
-                     "changes from now on. Older outbox rows have no consumer waiting for them.",
+    "snapshot.mode": "What to do with rows already in the outbox when the connector first starts. no_data "
+                     "(python-validator's connector): skip them and publish only changes from now on; that outbox held "
+                     "only test rows when the connector arrived. initial (usage-service's connector): publish the rows "
+                     "already there first, then follow new ones, with no gap; usage-service may write alerts before "
+                     "its connector exists, and those must not be lost. Either way, only on the very first start: "
+                     "afterwards the connector resumes from its saved place.",
     "tombstones.on.delete": "false: never write an empty 'tombstone' message after a delete.",
     "key.converter": "How the Kafka key is written: StringConverter, so the key is the row's aggregateid as plain "
-                     "text: the meter ID for ReadingsStored, the grid zone for VoltageExcursionDetected.",
+                     "text: the meter ID for ReadingsStored and UsageThresholdExceeded, the grid zone for "
+                     "VoltageExcursionDetected.",
     "value.converter": "How the Kafka value is written: JSON.",
     "value.converter.schemas.enable": "false: plain JSON, without Kafka Connect's schema envelope around it.",
     "transforms": "The single message transforms applied to each record, in order: here one, named outbox.",
     "transforms.outbox.type": "Debezium's outbox event router: turns an outbox row into the event itself.",
-    "transforms.outbox.route.by.field": "Which outbox column chooses the topic: aggregatetype, which python-validator "
-                                        "fills with the topic's name (Stage 2b). This is the router's default; it is "
+    "transforms.outbox.route.by.field": "Which outbox column chooses the topic: aggregatetype, which each service "
+                                        "fills with the topic's name (Stage 2b, Stage 4). This is the router's default; it is "
                                         "written out because the routing below depends on it.",
     "transforms.outbox.route.topic.replacement": "The topic each event goes to. ${routedByValue} is the router's own "
                                                  "placeholder for the value of the route.by.field column, so a row "

@@ -19,6 +19,19 @@ updates:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
 
+  # POC 4, Stage 4: usage-service. Already on Spring Boot 4, so its minor and patch updates can come as for the gateway.
+  - package-ecosystem: maven
+    directory: /03-java-usage-service
+    target-branch: develop
+    schedule: { interval: weekly, day: monday }
+    open-pull-requests-limit: 3
+    groups:
+      usage-maven-minor-and-patch:
+        update-types: [minor, patch]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+
   - package-ecosystem: pip
     directory: /02-python-transformation-api
     target-branch: develop
@@ -74,6 +87,16 @@ updates:
       # the publisher's rebuilds of 3.14-slim and apt-get upgrade in the Dockerfile (ADR-012).
       - dependency-name: "python"
   
+  # POC 4, Stage 4: usage-service's Dockerfile, with the same two rules as the gateway's.
+  - package-ecosystem: docker
+    directory: /03-java-usage-service
+    target-branch: develop
+    schedule: { interval: weekly, day: monday }
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "maven"
+
   # The uses: lines of every workflow in .github/workflows. Images started with docker run inside a step are not seen.
   - package-ecosystem: github-actions
     directory: /

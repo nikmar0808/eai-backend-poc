@@ -13,4 +13,7 @@ $T --bootstrap-server $B --create --if-not-exists --topic meter-readings-stored.
 # Stage 2b: the second event type's topic. Key = grid zone, so one zone's alerts stay in order; kept 7 days.
 $T --bootstrap-server $B --create --if-not-exists --topic grid-alerts \
    --partitions 3 --replication-factor 1 --config retention.ms=604800000
+# Stage 4: usage-service's events, written through its own outbox. Key = meter ID; kept 7 days.
+$T --bootstrap-server $B --create --if-not-exists --topic usage-alerts \
+   --partitions 3 --replication-factor 1 --config retention.ms=604800000
 $T --bootstrap-server $B --list
