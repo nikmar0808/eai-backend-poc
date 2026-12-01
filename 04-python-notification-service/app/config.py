@@ -10,7 +10,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    # --- Its own database (lesson A6): host, port, name and user differ between Compose and a local run.
+    # --- Its own database (Stage 5, lesson A7): host, port, name and user differ between Compose and a local run.
     NOTIFICATION_DB_HOST: str = "127.0.0.1"
     NOTIFICATION_DB_PORT: int = 5432
     NOTIFICATION_DB_NAME: str = "notification"

@@ -31,6 +31,10 @@ updates:
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
+      # lz4-java is pinned in pom.xml only for a CVE fix over the version kafka-clients asks for. Patches only: a minor
+      # moves further from what the Kafka client was built and tested with, and no check exercises lz4.
+      - dependency-name: "at.yawk.lz4:lz4-java"
+        update-types: ["version-update:semver-minor"]
 
   - package-ecosystem: pip
     directory: /02-python-transformation-api
