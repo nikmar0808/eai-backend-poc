@@ -4,9 +4,12 @@
 |---|---|---|
 | [`gateway.openapi.yaml`](gateway.openapi.yaml) | `java-gateway`, the public API | Gateway validation, status codes, error bodies |
 | [`validator.openapi.yaml`](validator.openapi.yaml) | `python-validator` | Transform and readings routes, authentication |
-| [`events.asyncapi.yaml`](events.asyncapi.yaml) | Events published by `python-validator` | Topic, key, headers; payload in [`events/readings-stored.schema.json`](events/readings-stored.schema.json), also registered in Apicurio Registry with the BACKWARD rule |
+| [`events.asyncapi.yaml`](events.asyncapi.yaml) | Events published by `python-validator`: `ReadingsStored`, `VoltageExcursionDetected` | Topics, keys, headers |
+| [`usage-events.asyncapi.yaml`](usage-events.asyncapi.yaml) | What `usage-service` reads, and the `UsageThresholdExceeded` events it publishes | The same, for its side |
+| [`notification-events.asyncapi.yaml`](notification-events.asyncapi.yaml) | What `notification-service` reads, and its dead-letter topics | The same, for its side |
+| [`events/`](events/) | One JSON Schema per event type, with valid and invalid examples in `events/examples/<event>/` | Every event's payload; also registered in Apicurio Registry as `default/<topic>-value`, with the BACKWARD rule |
 
-Both are written by hand and are the source of truth; the code conforms to them (ADR-004). OpenAPI 3.0.3.
+The two OpenAPI documents (3.0.3) and the three AsyncAPI documents (3.0.0) are written by hand and are the source of truth; the code conforms to them (ADR-004, ADR-016). Each AsyncAPI document describes one service's side, and all three refer to the same schema files, so they cannot disagree about a payload.
 
 ## Validation rules (one rule set, applied by both services)
 
@@ -148,8 +151,8 @@ Every row is a required status check on `develop` and `main`.
 | Lint | `contract-lint` (`ci.yml`), Spectral 6, `--fail-severity warn` | a contract has an error or a warning |
 | Breaking change | `contract-breaking-change` (`contract-check.yml`), oasdiff 1.33.0, `--fail-on ERR` | a pull request changes a contract in a way that breaks a client of the target branch's version; skipped when the pull request carries the label `breaking-change-approved` |
 | Conformance | `e2e` (`ci.yml`), Schemathesis 4.31.1, `--checks all` against the running stack | any report; on the gateway, `unsupported_method` is excluded (D47) |
-| Event contract | `contract-lint` (`ci.yml`), AsyncAPI CLI 5.0.7 and `scripts/check-event-examples.py` | the AsyncAPI document has an error or a warning, or an example event does not behave as its name says |
-| Event schema compatibility | `contract-breaking-change` (`contract-check.yml`), Apicurio Registry 3.3.3, BACKWARD, dry run | the pull request's event schema would break consumers of the target branch's version; skipped with the same label |
+| Event contract | `contract-lint` (`ci.yml`), AsyncAPI CLI 5.0.7 and `scripts/check-event-examples.py` | one of the three AsyncAPI documents has an error or a warning, or an example event does not behave as its name says |
+| Event schema compatibility | `contract-breaking-change` (`contract-check.yml`), Apicurio Registry 3.3.3, BACKWARD, dry run | a pull request's event schema would break consumers of the target branch's version (a schema the target branch does not have yet is new, with nothing to compare); skipped with the same label |
 
 A Schemathesis run generates new cases every time, so it can find a defect a pull request did not cause. The report
 then holds a `curl` command that reproduces the case; the defect is fixed or recorded here, never hidden by making the
