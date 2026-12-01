@@ -15,6 +15,8 @@ name: CI
 # usage-service's image in image-scan, and its AsyncAPI document in contract-lint.
 # Added in POC 4, Stage 5: notification-build-test (the fourth service, Python, with real Kafka and PostgreSQL through
 # testcontainers-python), its image in image-scan, its AsyncAPI document in contract-lint; TruffleHog's image pinned.
+# Added in POC 4, Stage 6: e2e starts all three Compose files (the whole event chain), runs the chain tests with the
+# rest of the suite, and ends with a pipeline report: connectors, consumer lag (must drain to 0), dead letters.
 
 
 on:
@@ -291,14 +293,21 @@ jobs:
           ignore-unfixed: true
           trivyignores: .trivyignore
           exit-code: 1
-  # Starts the real stack (gateway, Python service, PostgreSQL) and tests across the service boundary. The stack is
-  # built from the pull request's own code, so a change that breaks the gateway/Python contract fails here and
-  # nowhere earlier. The .env values are random, exist only on this runner and are masked in the log.
+  # Starts the real stack and tests across the service boundaries. The stack is built from the pull request's own
+  # code, so a change that breaks a contract between services fails here and nowhere earlier. The .env values are
+  # random, exist only on this runner and are masked in the log.
+  # POC 4, Stage 6: the whole stack, all three Compose files: the REST path (gateway, Python service, PostgreSQL,
+  # Keycloak) and the event chain (Kafka, Kafka Connect with both connectors, the registry, usage-service,
+  # notification-service). Twenty services, nine of them one-shot jobs.
   e2e:
-    # Start only after the two fast unit/slice jobs have passed: no point building a stack for broken code.
-    needs: [java-build-test, python-build-test]
+    # Start only after every service's own tests have passed: no point building a stack for broken code.
+    needs: [java-build-test, python-build-test, usage-build-test, notification-build-test]
     runs-on: ubuntu-latest
-    timeout-minutes: 25        # a hung stack costs 25 minutes, not the default six hours
+    timeout-minutes: 40        # a hung stack costs 40 minutes, not the default six hours (Stage 6: a bigger stack)
+    # COMPOSE_FILE: every docker compose command of this job uses the three files, as on the learner's machine.
+    # On Linux the separator is ":" (on Windows ";"). The tests' own compose() helper names the same three files.
+    env:
+      COMPOSE_FILE: docker-compose.dev.yml:docker-compose.security.yml:docker-compose.events.yml
     # Same triggers as python-build-test (Step 1 decides whether these four lines stay).
     if: >
       github.event_name == 'pull_request' ||
@@ -313,18 +322,28 @@ jobs:
           TOKEN=$(openssl rand -hex 24)     # 48 random hex characters
           KCADMIN=$(openssl rand -hex 16)   # Keycloak's bootstrap admin password (never used by a test)
           KCSECRET=$(openssl rand -hex 24)  # the shared client secret of the three realm clients (5.3)
+          DBZ=$(openssl rand -hex 16)       # POC 4, Stage 6: the three passwords docker-compose.events.yml requires:
+          USAGEPW=$(openssl rand -hex 16)   #   Debezium's database user, usage_app and notification_app. Only the
+          NOTEPW=$(openssl rand -hex 16)    #   containers use them; the tests connect as smart_meter_admin.
           echo "::add-mask::$PW"            # replace these values with *** in every later log line
           echo "::add-mask::$TOKEN"
           echo "::add-mask::$KCADMIN"
           echo "::add-mask::$KCSECRET"
+          echo "::add-mask::$DBZ"
+          echo "::add-mask::$USAGEPW"
+          echo "::add-mask::$NOTEPW"
           printf 'POSTGRES_PASSWORD=%s\nAPI_SECURITY_TOKEN=%s\nKEYCLOAK_ADMIN_PASSWORD=%s\nKEYCLOAK_CLIENT_SECRET=%s\n' "$PW" "$TOKEN" "$KCADMIN" "$KCSECRET" > .env
+          printf 'DEBEZIUM_DB_PASSWORD=%s\nUSAGE_DB_PASSWORD=%s\nNOTIFICATION_DB_PASSWORD=%s\n' "$DBZ" "$USAGEPW" "$NOTEPW" >> .env
           echo "POSTGRES_PASSWORD=$PW" >> "$GITHUB_ENV"              # visible to later steps: the test process and
           echo "API_SECURITY_TOKEN=$TOKEN" >> "$GITHUB_ENV"          # the Schemathesis and token steps
           echo "KEYCLOAK_CLIENT_SECRET=$KCSECRET" >> "$GITHUB_ENV"
       - name: Start the stack and wait until every service is healthy
         run: |
           docker compose version
-          docker compose -f docker-compose.dev.yml -f docker-compose.security.yml up -d --build --wait --wait-timeout 300
+          # Builds four images and starts twenty services; --wait also waits for the one-shot jobs through their
+          # dependents (Stage 5). 600 s: Kafka Connect alone needs about a minute after Kafka is healthy.
+          docker compose up -d --build --wait --wait-timeout 600
+          docker compose ps -a --format 'table {{.Service}}\t{{.Status}}'
       - uses: actions/setup-python@v7       # a Python for the test process (the services run in containers)
         with:
           python-version: "3.14"
@@ -357,11 +376,20 @@ jobs:
           docker run --rm --network host -v "$PWD:/w" schemathesis/schemathesis:4.31.1
           run /w/docs/api/gateway.openapi.yaml --url http://127.0.0.1:8081
           -H "Authorization: Bearer $GW_TOKEN" --checks all --exclude-checks unsupported_method --continue-on-failure
+      # POC 4, Stage 6: the event pipeline after everything above has run (the suite and both Schemathesis runs put
+      # hundreds of batches through it). Fails the job if a connector is not RUNNING, or if a consumer group with
+      # members has not processed everything within 120 s: a consumer that is stuck, or that died quietly while
+      # its HTTP side kept answering. Dead letters are reported, not judged: Schemathesis sends readings outside the
+      # voltage band in grid zones nobody registered, which notification-service rightly dead-letters (Stage 5).
+      # --summary writes the same report as tables on the run's summary page.
+      - name: Event pipeline (connectors, consumer lag, dead letters)
+        if: success() || failure()           # also after a failed test: the report helps to find why
+        run: python scripts/kafka_lag.py --wait-zero 120 --summary "$GITHUB_STEP_SUMMARY"
       - name: Service logs (on failure)
         if: failure()                        # only after an earlier, non-advisory step failed
         run: |
-          docker compose -f docker-compose.dev.yml -f docker-compose.security.yml ps -a
-          docker compose -f docker-compose.dev.yml -f docker-compose.security.yml logs --no-color --tail 200
+          docker compose ps -a
+          docker compose logs --no-color --tail 200
       - name: Tear the stack down
         if: always()                         # even after a failure or a cancellation
-        run: docker compose -f docker-compose.dev.yml -f docker-compose.security.yml down -v
+        run: docker compose down -v

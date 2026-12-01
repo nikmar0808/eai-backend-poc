@@ -1,10 +1,9 @@
-import pytest
-
 import httpx
 import pytest
 
 from support import (
-    DISCOVERY_URL, GATEWAY_URL, METER_PREFIX, compose, fetch_token, valid_body, wait_for_health,
+    DISCOVERY_URL, GATEWAY_URL, METER_PREFIX, NOTIFICATION_URL, USAGE_URL, compose, connectors_running, eventually,
+    fetch_token, valid_body, wait_for_health,
 )
 
 
@@ -19,6 +18,11 @@ def restore_stack():
     compose("start", "postgres-db", "python-validator", "keycloak")     # starting a running container is harmless
     wait_for_health(f"{GATEWAY_URL}/health", 200, timeout=120)
     wait_for_health(DISCOVERY_URL, 200, timeout=120)    # Keycloak needs longer than the others to be live again
+    # POC 4, Stage 6: with the events file in the stack, stopping PostgreSQL also takes away the database of both
+    # consumers and of both Debezium connectors. The next test may rely on the chain, so all of it must be back.
+    wait_for_health(f"{USAGE_URL}/actuator/health", 200, timeout=120)
+    wait_for_health(f"{NOTIFICATION_URL}/health", 200, timeout=120)
+    eventually(connectors_running, timeout=120, what="both Debezium connectors RUNNING after the restart")
 
 
 # E08: runs twice, once stopping each dependency.
