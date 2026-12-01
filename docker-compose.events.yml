@@ -2,8 +2,9 @@
 #   $env:COMPOSE_FILE = 'docker-compose.dev.yml;docker-compose.security.yml;docker-compose.events.yml'
 # Adds Kafka (one broker, KRaft), a one-shot job that creates the topics, and Kafbat UI (Stage 0); the schema
 # registry (Stage 1); change data capture from the outbox (Stage 3): PostgreSQL's logical decoding, a Debezium
-# user, Kafka Connect with the Debezium connector, and a job that registers the connector; and usage-service (Stage 4),
-# a consumer of meter-readings-stored with its own database and outbox, read by a second connector.
+# user, Kafka Connect with the Debezium connector, and a job that registers the connector; usage-service (Stage 4),
+# a consumer of meter-readings-stored with its own database and outbox, read by a second connector; and
+# notification-service (Stage 5), a Python consumer of grid-alerts and usage-alerts with its own database.
 # The network eai-mesh is defined in docker-compose.dev.yml; Compose merges the files.
 
 volumes:
@@ -296,3 +297,64 @@ services:
       usage-service: { condition: service_healthy }
       debezium-db-setup: { condition: service_completed_successfully }
     networks: [eai-mesh]
+
+  # Stage 5. A one-shot job: creates notification-service's own database notification and its owner notification_app
+  # (04-python-notification-service/setup/create-database.sql), then exits. The pattern of usage-db-setup.
+  notification-db-setup:
+    image: postgres:16-alpine          # for its psql client
+    restart: "no"
+    environment:
+      PGHOST: postgres-db
+      PGUSER: smart_meter_admin        # the server's administrator: only it may create databases and roles here
+      PGDATABASE: smart_meter_warehouse
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set in .env}
+      NOTIFICATION_DB_PASSWORD: ${NOTIFICATION_DB_PASSWORD:?set in .env}   # notification_app's password, from .env
+    # $$ is a literal $ in a Compose file: the shell expands it and hands it to psql as notification_password.
+    command: ["sh", "-c", "psql -v ON_ERROR_STOP=1 -v notification_password=\"$$NOTIFICATION_DB_PASSWORD\" -f /scripts/create-database.sql"]
+    volumes:
+      - ./04-python-notification-service/setup/create-database.sql:/scripts/create-database.sql:ro
+    depends_on:
+      postgres-db: { condition: service_healthy }
+    networks: [eai-mesh]
+
+  # Stage 5. A one-shot job, like python-validator's db-migrate (ADR-006): Alembic brings notification-service's tables
+  # to the latest migration, as notification_app, then exits. Built from the service's own image.
+  notification-db-migrate:
+    build: { context: ./04-python-notification-service, dockerfile: Dockerfile }
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+    environment: &notification-db           # a YAML anchor: the same settings are reused by the service below
+      NOTIFICATION_DB_HOST: postgres-db
+      NOTIFICATION_DB_USER: notification_app
+      NOTIFICATION_DB_PASSWORD: ${NOTIFICATION_DB_PASSWORD:?set in .env}
+    depends_on:
+      notification-db-setup: { condition: service_completed_successfully }   # its database and user exist
+    networks: [eai-mesh]
+
+  # Stage 5. notification-service: consumes grid-alerts and usage-alerts (group notification-service), writes one notice
+  # per event in its own database, dead-letters what cannot be processed to <topic>.DLT.
+  notification-service:
+    build: { context: ./04-python-notification-service, dockerfile: Dockerfile }
+    restart: always
+    environment:
+      <<: *notification-db                  # the three database settings of the anchor above
+      KAFKA_BOOTSTRAP_SERVERS: kafka:19092  # the INTERNAL door
+      TZ: Asia/Kolkata
+    ports: ["127.0.0.1:8087:8087"]          # the read endpoint and /health, on this machine only
+    depends_on:
+      notification-db-migrate: { condition: service_completed_successfully }   # its tables exist
+      kafka: { condition: service_healthy }
+      kafka-topics: { condition: service_completed_successfully }              # its topics and .DLT topics exist
+    networks: [eai-mesh]
+    healthcheck:
+      # /health answers 503 when the database is down or the consumer has stopped. Python is the client, as for
+      # python-validator: the slim image has no curl or wget.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8087/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          memory: 256m

@@ -13,6 +13,8 @@ name: CI
 # gates: contract-check.yml (contract-breaking-change, oasdiff) and nightly-scan.yml (scheduled scans, ADR-012).
 # Added in POC 4, Stage 4: usage-build-test (the third service, with real Kafka and PostgreSQL through Testcontainers),
 # usage-service's image in image-scan, and its AsyncAPI document in contract-lint.
+# Added in POC 4, Stage 5: notification-build-test (the fourth service, Python, with real Kafka and PostgreSQL through
+# testcontainers-python), its image in image-scan, its AsyncAPI document in contract-lint; TruffleHog's image pinned.
 
 
 on:
@@ -36,8 +38,11 @@ jobs:
         with: { fetch-depth: 0 }
       # Report "verified" (provably live) AND "unknown" (could not be checked) findings. Verified-only mode can never
       # flag a home-made token, because there is no issuer to verify it against.
+      # version: the TruffleHog image the action runs. Without it the action pulls ghcr.io/...:latest whatever its own
+      # tag says, so a new release could fail a push in which nothing changed (Stage 4, lesson A12). Keep it equal to
+      # the action's tag: Dependabot moves the tag, and its pull request must move this value with it.
       - uses: trufflesecurity/trufflehog@v3.100.1
-        with: { extra_args: "--results=verified,unknown" }
+        with: { version: "3.100.1", extra_args: "--results=verified,unknown" }
       # Gitleaks: generic secret rules plus the project's own retired literals. The literals live in the repository
       # secret GITLEAKS_PROJECT_REGEX, never in the repository, and --redact keeps any finding out of this public log.
       - name: Gitleaks scan of the full history
@@ -115,6 +120,11 @@ jobs:
         env:
           SUPPRESS_NO_CONFIG_WARNING: "true"
         run: npx --yes @asyncapi/cli@5.0.7 validate docs/api/usage-events.asyncapi.yaml --fail-severity warn
+      # POC 4, Stage 5: notification-service's document (what it receives, and its dead-letter topics).
+      - name: Event contract of notification-service (AsyncAPI)
+        env:
+          SUPPRESS_NO_CONFIG_WARNING: "true"
+        run: npx --yes @asyncapi/cli@5.0.7 validate docs/api/notification-events.asyncapi.yaml --fail-severity warn
       - uses: actions/setup-python@v7
         with: { python-version: "3.14" }
       # Every valid-*.json must pass the schema and every invalid-*.json must fail, with date-time checked (A3).
@@ -223,11 +233,44 @@ jobs:
           path: 03-java-usage-service/target/site/jacoco
           if-no-files-found: ignore
 
+  # POC 4, Stage 5: the fourth service. The same three gates as python-build-test (ruff, mypy at zero, pytest with a
+  # coverage gate), with no services: block: testcontainers-python starts its own PostgreSQL and Kafka in Docker.
+  notification-build-test:
+    needs: [secret-scan, dependency-scan]
+    runs-on: ubuntu-latest
+    if: >
+      github.event_name == 'pull_request' ||
+      (github.event_name == 'push' &&
+        (github.ref == 'refs/heads/develop' || startsWith(github.ref, 'refs/heads/feature/')))
+    defaults:
+      run:
+        working-directory: 04-python-notification-service
+    steps:
+      - uses: actions/checkout@v7            # the whole repository: the contract tests read docs/api/events
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: 04-python-notification-service/requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - name: Lint (ruff)
+        run: ruff check app tests migrations
+      - name: Type check (mypy, no errors allowed)
+        run: python -m mypy app --ignore-missing-imports
+      - name: Tests (pytest, real PostgreSQL and Kafka in Docker)
+        run: pytest --cov=app --cov-report=term-missing --cov-report=html --cov-fail-under=90
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: notification-coverage-report
+          path: 04-python-notification-service/htmlcov
+          if-no-files-found: ignore
+
   # Pull requests only: build each image and scan it, push nothing. A vulnerable image blocks a merge before it
   # reaches develop. fail-fast is off so that one vulnerable image does not hide the result for the other.
   image-scan:
     name: image-scan (${{ matrix.image }})
-    needs: [java-build-test, python-build-test, usage-build-test]
+    needs: [java-build-test, python-build-test, usage-build-test, notification-build-test]
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     strategy:
@@ -237,6 +280,7 @@ jobs:
           - { image: eai-java-gateway,     context: 01-java-ingestion-service }
           - { image: eai-python-validator, context: 02-python-transformation-api }
           - { image: eai-usage-service,    context: 03-java-usage-service }
+          - { image: eai-notification-service, context: 04-python-notification-service }
     steps:
       - uses: actions/checkout@v7
       - run: docker build -t ${{ matrix.image }}:pr ./${{ matrix.context }}

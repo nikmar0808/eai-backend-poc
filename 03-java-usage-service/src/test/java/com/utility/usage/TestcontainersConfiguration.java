@@ -42,4 +42,10 @@ public class TestcontainersConfiguration {
     NewTopic readingsStoredTopic() {
         return new NewTopic(Topics.READINGS_STORED, 3, (short) 1);
     }
+
+    /** Stage 5: its dead-letter topic, with the same partitions, as kafka/create-topics.sh creates it in the stack. */
+    @Bean
+    NewTopic readingsStoredDeadLetterTopic() {
+        return new NewTopic(Topics.READINGS_STORED + ".DLT", 3, (short) 1);
+    }
 }

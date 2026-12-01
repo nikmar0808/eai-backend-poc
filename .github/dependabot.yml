@@ -50,6 +50,19 @@ updates:
       - dependency-name: "azure-core-tracing-opentelemetry"
       - dependency-name: "opentelemetry-*"
 
+  # POC 4, Stage 5: notification-service's libraries, with the same rule as python-validator's.
+  - package-ecosystem: pip
+    directory: /04-python-notification-service
+    target-branch: develop
+    schedule: { interval: weekly, day: monday }
+    open-pull-requests-limit: 3
+    groups:
+      notification-minor-and-patch:
+        update-types: [minor, patch]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+
   - package-ecosystem: pip
     directory: /e2e
     target-branch: develop
@@ -96,6 +109,16 @@ updates:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
       - dependency-name: "maven"
+
+  # POC 4, Stage 5: notification-service's Dockerfile, with the same two rules as python-validator's.
+  - package-ecosystem: docker
+    directory: /04-python-notification-service
+    target-branch: develop
+    schedule: { interval: weekly, day: monday }
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "python"
 
   # The uses: lines of every workflow in .github/workflows. Images started with docker run inside a step are not seen.
   - package-ecosystem: github-actions

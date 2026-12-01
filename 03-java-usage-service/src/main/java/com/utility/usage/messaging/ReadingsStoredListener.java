@@ -13,10 +13,12 @@ import org.springframework.stereotype.Component;
  *
  * <p>Kept thin on purpose: read the JSON, hand it to the transactional service, return. When this method returns,
  * the container commits the event's offset (ack-mode record). When it throws, the event is NOT committed, and the
- * container's error handler decides what happens next. Spring's default handler retries an event up to 9 more times
- * and then logs it and moves on; Stage 5 replaces that with retries plus a dead-letter topic.
+ * container's error handler decides what happens next: KafkaErrorHandling (Stage 5) retries a failure that may pass,
+ * and then, or at once for one that cannot pass, publishes the event to meter-readings-stored.DLT before its offset is
+ * committed.
  *
- * <p>Never catch an exception here and carry on: the offset would be committed and the event lost (Stage 5 shows it).
+ * <p>Never catch an exception here and carry on: the method would return normally, the offset would be committed and
+ * the event would be lost, with no copy in the dead-letter topic (Stage 5, lesson A4: the swallowed exception).
  */
 @Component
 public class ReadingsStoredListener {
