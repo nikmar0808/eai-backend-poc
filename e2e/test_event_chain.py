@@ -29,11 +29,12 @@ import time
 import httpx
 import pytest
 
+import psycopg
 from support import (
     METER_PREFIX, NOTIFICATION_URL, TIMINGS, USAGE_URL, compose, database_url, eventually, group_lag,
     wait_for_health,
 )
-import psycopg
+from kafka_lag import GroupLag          # importable because support.py has put scripts/ on the import path
 
 # The voltage band of python-validator's rule (Stage 2b): 230 V +- 10%. A reading outside it makes an excursion event.
 LOW_VOLTAGE = 199.5
@@ -204,7 +205,13 @@ def test_a_stopped_consumer_builds_lag_and_catches_up(gateway, notification_serv
     # usage-service is not affected: it counts, and its alert is published to usage-alerts ...
     assert eventually(lambda: day_total(meter), what=f"{meter}'s daily total") == (12.0, 1)
     # ... where it waits: one event written to usage-alerts and not yet read by the stopped group.
-    lag = eventually(lambda: group_lag(group).total == 1 and group_lag(group), what=f"lag 1 for {group}")
+    def lag_of_one() -> GroupLag:
+        lag = group_lag(group)
+        # An assertion, not a bare True/False: if time runs out, eventually() reports this message, with the numbers.
+        assert lag.total == 1, f"total {lag.total}, state {lag.state}, per partition {lag.lag}"
+        return lag
+
+    lag = eventually(lag_of_one, what=f"lag 1 for {group}")
     waiting = {key: n for key, n in lag.lag.items() if n}
     assert [topic for topic, _ in waiting] == ["usage-alerts"], waiting
 

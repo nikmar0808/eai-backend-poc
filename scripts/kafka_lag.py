@@ -85,7 +85,7 @@ def end_offsets(client: AdminClient, partitions: list[TopicPartition], spec: Off
 
 
 def group_lag(client: AdminClient, group: str, state: str = "") -> GroupLag:
-    """Lag of one group on every partition it has committed an offset for, or is assigned now."""
+    """Lag of one group on every partition of every topic it has committed in, or is assigned now."""
     # The committed offsets: one call per group (the API takes a list, but brokers answer one group per request).
     committed_future = client.list_consumer_group_offsets([ConsumerGroupTopicPartitions(group)],
                                                           request_timeout=TIMEOUT)[group]
@@ -97,6 +97,16 @@ def group_lag(client: AdminClient, group: str, state: str = "") -> GroupLag:
     for member in description.members:
         for tp in member.assignment.topic_partitions:
             committed.setdefault((tp.topic, tp.partition), -1001)   # -1001: librdkafka's "no offset" value
+    # Every OTHER partition of the group's topics too. A group with no members (stopped) has no assignment, and Kafka
+    # returns committed offsets only for partitions it has committed in. An event written to a partition the group
+    # has never committed in would then be invisible: the first CI run of this file missed exactly that (a stopped
+    # consumer, its waiting event in such a partition, reported lag 0). Kafka's own kafka-consumer-groups.sh has the
+    # same blind spot. The group's topics are taken from its commits and assignments; the broker does not keep a
+    # stopped group's subscription.
+    metadata = client.list_topics(timeout=TIMEOUT).topics
+    for topic in {t for t, _ in committed}:
+        for partition in metadata[topic].partitions if topic in metadata else []:
+            committed.setdefault((topic, partition), -1001)
     partitions = [TopicPartition(t, p) for t, p in committed]
     latest = end_offsets(client, partitions, OffsetSpec.latest())
     earliest = end_offsets(client, partitions, OffsetSpec.earliest())
