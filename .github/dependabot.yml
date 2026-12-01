@@ -31,6 +31,10 @@ updates:
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
+      # lz4-java is pinned in pom.xml only for a CVE fix over the version kafka-clients asks for. Patches only: a minor
+      # moves further from what the Kafka client was built and tested with, and no check exercises lz4.
+      - dependency-name: "at.yawk.lz4:lz4-java"
+        update-types: ["version-update:semver-minor"]
 
   - package-ecosystem: pip
     directory: /02-python-transformation-api
@@ -49,6 +53,19 @@ updates:
       - dependency-name: "azure-monitor-opentelemetry*"
       - dependency-name: "azure-core-tracing-opentelemetry"
       - dependency-name: "opentelemetry-*"
+
+  # POC 4, Stage 5: notification-service's libraries, with the same rule as python-validator's.
+  - package-ecosystem: pip
+    directory: /04-python-notification-service
+    target-branch: develop
+    schedule: { interval: weekly, day: monday }
+    open-pull-requests-limit: 3
+    groups:
+      notification-minor-and-patch:
+        update-types: [minor, patch]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: pip
     directory: /e2e
@@ -96,6 +113,16 @@ updates:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
       - dependency-name: "maven"
+
+  # POC 4, Stage 5: notification-service's Dockerfile, with the same two rules as python-validator's.
+  - package-ecosystem: docker
+    directory: /04-python-notification-service
+    target-branch: develop
+    schedule: { interval: weekly, day: monday }
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "python"
 
   # The uses: lines of every workflow in .github/workflows. Images started with docker run inside a step are not seen.
   - package-ecosystem: github-actions

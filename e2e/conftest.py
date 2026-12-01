@@ -5,7 +5,8 @@ import psycopg
 import pytest
 
 from support import (
-    DISCOVERY_URL, GATEWAY_URL, METER_PREFIX, VALIDATOR_URL, ClientCredentials, database_url, wait_for_health,
+    DISCOVERY_URL, GATEWAY_URL, METER_PREFIX, NOTIFICATION_URL, TIMINGS, USAGE_URL, VALIDATOR_URL, ClientCredentials,
+    connectors_running, database_url, eventually, wait_for_health,
 )
 
 
@@ -32,6 +33,11 @@ def stack() -> None:
     # Keycloak is not a dependency of the gateway's start-up (5.11), so `up --wait` guarantees it is HEALTHY but this
     # line makes the suite say so in its own words when it is not. Its realm answers only after the import has finished.
     wait_for_health(DISCOVERY_URL)
+    # POC 4, Stage 6: the event side. Both consumers healthy, and both Debezium connectors running: a connector that
+    # failed would make every chain test time out with a message about notices, not about the real cause.
+    wait_for_health(f"{USAGE_URL}/actuator/health")
+    wait_for_health(f"{NOTIFICATION_URL}/health")
+    eventually(connectors_running, timeout=120, what="both Debezium connectors RUNNING")
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -41,6 +47,13 @@ def remove_test_rows(stack):       # naming `stack` makes pytest build it first
     # autocommit=True makes the DELETE take effect at once, without an explicit commit.
     with psycopg.connect(database_url(), autocommit=True) as connection:
         connection.execute("DELETE FROM smart_meter_intervals WHERE meter_id LIKE %s", (METER_PREFIX + "%",))
+    # POC 4, Stage 6: the rows the event chain made for this run's meters, in the two consumers' own databases.
+    # processed_event rows stay: they hold only event IDs, and deleting one would let a redelivered event apply twice.
+    # The outbox rows stay too, as they always have: scripts/outbox-clean-up.sql removes old ones.
+    with psycopg.connect(database_url("usage"), autocommit=True) as connection:
+        connection.execute("DELETE FROM meter_daily_usage WHERE meter_id LIKE %s", (METER_PREFIX + "%",))
+    with psycopg.connect(database_url("notification"), autocommit=True) as connection:
+        connection.execute("DELETE FROM notice WHERE meter_id LIKE %s", (METER_PREFIX + "%",))
 
 
 @pytest.fixture(scope="session")
@@ -74,3 +87,12 @@ def auth() -> dict[str, str]:
 def db():
     with psycopg.connect(database_url(), autocommit=True) as connection:
         yield connection
+
+
+# A HOOK, like pytest_sessionstart above: pytest calls it once at the end, to add a section to its final report.
+# POC 4, Stage 6: how long each hop of the event chain took in this run (support.TIMINGS, filled by the chain tests).
+def pytest_terminal_summary(terminalreporter) -> None:
+    if TIMINGS:
+        terminalreporter.section("event chain timings")
+        for what, seconds in TIMINGS:
+            terminalreporter.write_line(f"{seconds:6.2f} s  {what}")

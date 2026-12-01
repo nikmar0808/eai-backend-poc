@@ -2,9 +2,12 @@ import os
 import base64
 import json
 import subprocess
+import sys
 import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
+from typing import TypeVar
 
 import httpx
 
@@ -12,7 +15,14 @@ import httpx
 ROOT = Path(__file__).resolve().parents[1]
 REQUEST_DIR = ROOT / "docs" / "comprehension" / "requests"   # the nine request files of Stage 0B
 # From Stage 5 the stack is the base file plus the security overlay (Keycloak, and the gateway's token settings).
-COMPOSE_FILES = [ROOT / "docker-compose.dev.yml", ROOT / "docker-compose.security.yml"]
+# POC 4, Stage 6: plus the events file (Kafka, Kafka Connect, usage-service, notification-service ...), so that
+# compose("stop", ...) in the resilience tests addresses the same twenty services CI starts.
+COMPOSE_FILES = [ROOT / "docker-compose.dev.yml", ROOT / "docker-compose.security.yml", ROOT / "docker-compose.events.yml"]
+
+# POC 4, Stage 6: scripts/kafka_lag.py is the pipeline report run by hand and by CI. The tests import it, so that
+# the report and the tests compute lag in exactly one way. sys.path is the list of folders Python imports from.
+sys.path.insert(0, str(ROOT / "scripts"))
+import kafka_lag  # noqa: E402  (an import after code: it needs the line above first)
 
 
 # Overridable from the shell, so that the same suite can aim at a stack on other ports (the compose file has
@@ -24,6 +34,11 @@ COMPOSE_FILES = [ROOT / "docker-compose.dev.yml", ROOT / "docker-compose.securit
 GATEWAY_URL = os.environ.get("GATEWAY_URL", "http://127.0.0.1:8081")
 VALIDATOR_URL = os.environ.get("VALIDATOR_URL", "http://127.0.0.1:8082")
 POSTGRES_PORT = os.environ.get("POSTGRES_HOST_PORT", "5432")
+# POC 4, Stage 6: the event side of the stack, at docker-compose.events.yml's published ports.
+USAGE_URL = os.environ.get("USAGE_URL", "http://127.0.0.1:8084")                 # usage-service's read endpoint
+NOTIFICATION_URL = os.environ.get("NOTIFICATION_URL", "http://127.0.0.1:8087")   # notification-service's
+CONNECT_URL = os.environ.get("CONNECT_URL", "http://127.0.0.1:8083")             # Kafka Connect's REST API
+KAFKA_BOOTSTRAP = os.environ.get("KAFKA_BOOTSTRAP", "127.0.0.1:9092")            # Kafka's HOST door
 
 # Where the test process CALLS Keycloak: 127.0.0.1, for the reason measured in Stage 4, 4.5.2 (a Python client given
 # "localhost" on Windows loses time on ::1 for every new connection).
@@ -46,14 +61,17 @@ METER_PREFIX = f"MTR-E2E-{RUN_ID}"
 METER_ID = METER_PREFIX
 
 
-def database_url() -> str:
+def database_url(database: str = "smart_meter_warehouse") -> str:
+    # POC 4, Stage 6: any database of the server; usage-service's "usage" and notification-service's "notification"
+    # too. smart_meter_admin is the server's superuser (POSTGRES_USER), the one role that may connect to every
+    # database although each service's database has CONNECT revoked from everyone else.
     # The suite connects from the HOST to the published port of postgres-db (5432), as the credentials of the compose
     # file. The password comes from the shell (loaded from .env), never from a literal in the repository.
     # The host is 127.0.0.1 and not "localhost": on Windows with Docker Desktop a PostgreSQL connection through
     # "localhost" can stall for minutes before the first query (Stage 3, section 3.3); the numeric address cannot.
     return (
         f"postgresql://smart_meter_admin:{os.environ['POSTGRES_PASSWORD']}"
-        f"@127.0.0.1:{POSTGRES_PORT}/smart_meter_warehouse"
+        f"@127.0.0.1:{POSTGRES_PORT}/{database}"
     )
 
 
@@ -137,3 +155,48 @@ class ClientCredentials(httpx.Auth):
             self._renew_at = time.monotonic() + lifetime - 30
         request.headers["Authorization"] = f"Bearer {self._token}"
         yield request          # httpx sends the request when the generator yields it
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# POC 4, Stage 6: waiting for the event chain, and reading its state.
+
+T = TypeVar("T")                                    # "whatever type the check returns": eventually() returns the same
+
+
+def eventually(check: Callable[[], T], timeout: float = 60.0, interval: float = 0.25, what: str = "") -> T:
+    """Call check() until it returns something truthy, and return that; fail with its last answer after timeout.
+
+    The Python form of Awaitility (Stage 4) and of Stage 5's eventually(): the test waits exactly as long as the chain
+    takes, never a fixed sleep. check() may also raise AssertionError (or an HTTP error) while the condition does not
+    hold yet; that counts as "not yet", and the last such message is reported if time runs out.
+    """
+    deadline = time.monotonic() + timeout
+    last: object = "never called"
+    while time.monotonic() < deadline:
+        try:
+            result = check()
+            if result:
+                return result
+            last = result                            # falsy: an empty list, None, 0, False
+        except (AssertionError, httpx.HTTPError) as error:
+            last = repr(error)
+        time.sleep(interval)
+    raise AssertionError(f"{what or 'condition'} not reached within {timeout:.0f}s. Last: {last!r}"[:2000])
+
+
+def connectors_running() -> dict[str, tuple[str, list[str]]]:
+    """Every Debezium connector and task RUNNING: returns their states; raises AssertionError otherwise."""
+    states = kafka_lag.connector_states(CONNECT_URL)
+    assert states, "Kafka Connect lists no connector"
+    for name, (connector, tasks) in states.items():
+        assert connector == "RUNNING" and tasks and all(t == "RUNNING" for t in tasks), f"{name}: {connector} {tasks}"
+    return states
+
+
+def group_lag(group: str) -> kafka_lag.GroupLag:
+    """One consumer group's lag per partition, as scripts/kafka_lag.py reports it."""
+    return kafka_lag.group_lag(kafka_lag.admin(KAFKA_BOOTSTRAP), group)
+
+
+# How long each hop took in this run: (what, seconds). The tests add to it; conftest.py prints it at the end.
+TIMINGS: list[tuple[str, float]] = []

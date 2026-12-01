@@ -44,6 +44,9 @@ jobs:
         include:
           - { image: eai-java-gateway,     context: 01-java-ingestion-service }
           - { image: eai-python-validator, context: 02-python-transformation-api }
+          # POC 4: the two event consumers' images, scanned every night like the first two.
+          - { image: eai-usage-service,    context: 03-java-usage-service }
+          - { image: eai-notification-service, context: 04-python-notification-service }
     steps:
       - uses: actions/checkout@v7
       # --pull: fetch the base image's tag afresh, so a base image rebuilt by its maintainers is what gets scanned.
