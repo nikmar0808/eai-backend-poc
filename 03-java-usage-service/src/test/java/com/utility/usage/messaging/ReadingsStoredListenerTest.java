@@ -8,15 +8,23 @@ import com.utility.usage.TestcontainersConfiguration;
 import com.utility.usage.events.Topics;
 import java.math.BigDecimal;
 import java.time.Duration;
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import org.apache.kafka.clients.consumer.Consumer;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.common.header.Header;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.kafka.core.ConsumerFactory;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.kafka.test.utils.KafkaTestUtils;
 
 /**
  * The whole consumer against a real Kafka and a real PostgreSQL (Testcontainers): events are put on
@@ -36,6 +44,7 @@ class ReadingsStoredListenerTest {
 
     @Autowired KafkaTemplate<String, String> kafka;     // Spring Boot's producer; key and value as text by default
     @Autowired JdbcClient jdbc;
+    @Autowired ConsumerFactory<String, String> consumers;   // Spring Boot's, from spring.kafka.consumer.* (Stage 5)
 
     private void send(String meter, String json) throws Exception {
         kafka.send(Topics.READINGS_STORED, meter, json).get(10, TimeUnit.SECONDS);   // key = meter, as the router sets it
@@ -72,5 +81,47 @@ class ReadingsStoredListenerTest {
                 .untilAsserted(() -> assertThat(totalOrZero(meter, DAY.minusDays(5))).isEqualByComparingTo("0.5"));
         assertThat(totalOrZero(meter, DAY)).isEqualByComparingTo("12.0");     // not 24.0
         assertThat(alerts(meter)).isEqualTo(1);                                // not 2
+    }
+
+    /**
+     * Stage 5: a poison event (not JSON) is not retried, goes to meter-readings-stored.DLT with Spring's headers, and
+     * does not block the partition: the next event with the same key, behind it in the same partition, is counted.
+     */
+    @Test
+    void a_poison_event_goes_to_the_dead_letter_topic_and_the_next_one_is_still_counted() throws Exception {
+        String meter = TestEvents.newMeter("MTR-L-");
+        String marker = UUID.randomUUID().toString();
+        send(meter, "not json " + marker);
+        send(meter, TestEvents.readingsStored(meter, "2026-11-25T00:00:00Z", "2.5"));
+        await().atMost(Duration.ofSeconds(30)).pollInterval(Duration.ofMillis(100))
+                .untilAsserted(() -> assertThat(totalOrZero(meter, DAY)).isEqualByComparingTo("2.5"));
+
+        List<ConsumerRecord<String, String>> dead = new ArrayList<>();
+        try (Consumer<String, String> reader = consumers.createConsumer("dlt-reader-" + marker, null)) {
+            reader.subscribe(List.of(Topics.READINGS_STORED + ".DLT"));
+            await().atMost(Duration.ofSeconds(30)).until(() -> {
+                KafkaTestUtils.getRecords(reader, Duration.ofSeconds(1)).forEach(r -> {
+                    if (r.value() != null && r.value().contains(marker)) {
+                        dead.add(r);
+                    }
+                });
+                return !dead.isEmpty();
+            });
+        }
+        ConsumerRecord<String, String> record = dead.get(0);
+        assertThat(record.key()).isEqualTo(meter);
+        assertThat(text(record, "kafka_dlt-original-topic")).isEqualTo(Topics.READINGS_STORED);
+        assertThat(text(record, "kafka_dlt-original-consumer-group")).isEqualTo("usage-service");
+        assertThat(text(record, "kafka_dlt-exception-cause-fqcn")).startsWith("tools.jackson.");   // Jackson 3's parse error
+        // For the pre-check's log: every header Spring wrote, as the lesson shows them.
+        for (Header h : record.headers()) {
+            String v = new String(h.value(), StandardCharsets.UTF_8);
+            System.out.println("DLT header " + h.key() + " = " + v.substring(0, Math.min(120, v.length())).replace('\n', ' '));
+        }
+    }
+
+    private static String text(ConsumerRecord<String, String> record, String header) {
+        Header h = record.headers().lastHeader(header);
+        return h == null ? null : new String(h.value(), StandardCharsets.UTF_8);
     }
 }

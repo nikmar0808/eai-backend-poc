@@ -16,4 +16,10 @@ $T --bootstrap-server $B --create --if-not-exists --topic grid-alerts \
 # Stage 4: usage-service's events, written through its own outbox. Key = meter ID; kept 7 days.
 $T --bootstrap-server $B --create --if-not-exists --topic usage-alerts \
    --partitions 3 --replication-factor 1 --config retention.ms=604800000
+# Stage 5: the dead-letter topics of notification-service's two topics. Same partitions as their source topic, so a
+# dead-lettered event keeps its partition; kept 14 days, twice the source's 7, to leave time to fix and replay.
+$T --bootstrap-server $B --create --if-not-exists --topic grid-alerts.DLT \
+   --partitions 3 --replication-factor 1 --config retention.ms=1209600000
+$T --bootstrap-server $B --create --if-not-exists --topic usage-alerts.DLT \
+   --partitions 3 --replication-factor 1 --config retention.ms=1209600000
 $T --bootstrap-server $B --list
