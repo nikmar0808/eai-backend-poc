@@ -45,3 +45,23 @@ jobs:
               breaking "/base/$f.openapi.yaml" "/rev/$f.openapi.yaml" --fail-on ERR || rc=1
           done
           exit $rc
+      # POC 4: every event schema, judged by the registry itself (Stage 1, A8). Stage 2b made it a loop over every
+      # docs/api/events/*.schema.json: a schema the target branch does not have yet is new, so there is nothing to
+      # compare it with; every other one must be BACKWARD compatible with the target branch's copy. A schema deleted
+      # in the pull request is not in the loop at all; deleting a contract is a decision for review, not for this step.
+      - name: Breaking changes in the event schemas (Apicurio Registry, BACKWARD)
+        env:
+          BASE: ${{ github.base_ref }}
+        run: |
+          docker run -d --name registry -p 8085:8080 apicurio/apicurio-registry:3.3.3
+          rc=0
+          for f in docs/api/events/*.schema.json; do
+            echo "== $f: origin/$BASE -> this pull request"
+            if ! git cat-file -e "origin/$BASE:$f" 2>/dev/null; then
+              echo "origin/$BASE has no $f yet: a new schema, nothing to compare."
+              continue
+            fi
+            git show "origin/$BASE:$f" > "$RUNNER_TEMP/base-event.schema.json"
+            python3 scripts/event-schemas.py check http://127.0.0.1:8085 "$RUNNER_TEMP/base-event.schema.json" "$f" || rc=1
+          done
+          exit $rc

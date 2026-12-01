@@ -11,6 +11,8 @@ name: CI
 # Added in POC 2: e2e (Stage 4): the real stack, the cross-service suite, Schemathesis (blocking since Stage 7).
 # Added in POC 2, Stage 7: ruff and mypy (a ratchet) in python-build-test. Two more workflows hold the other Stage 7
 # gates: contract-check.yml (contract-breaking-change, oasdiff) and nightly-scan.yml (scheduled scans, ADR-012).
+# Added in POC 4, Stage 4: usage-build-test (the third service, with real Kafka and PostgreSQL through Testcontainers),
+# usage-service's image in image-scan, and its AsyncAPI document in contract-lint.
 
 
 on:
@@ -34,7 +36,7 @@ jobs:
         with: { fetch-depth: 0 }
       # Report "verified" (provably live) AND "unknown" (could not be checked) findings. Verified-only mode can never
       # flag a home-made token, because there is no issuer to verify it against.
-      - uses: trufflesecurity/trufflehog@v3.99.9
+      - uses: trufflesecurity/trufflehog@v3.100.1
         with: { extra_args: "--results=verified,unknown" }
       # Gitleaks: generic secret rules plus the project's own retired literals. The literals live in the repository
       # secret GITLEAKS_PROJECT_REGEX, never in the repository, and --redact keeps any finding out of this public log.
@@ -103,6 +105,23 @@ jobs:
         with: { node-version: "22" }
       # Warnings fail the job: the contract has to be clean, not merely valid.
       - run: npx --yes @stoplight/spectral-cli@6 lint --fail-severity warn docs/api/gateway.openapi.yaml docs/api/validator.openapi.yaml
+      # POC 4, Stage 1: the event contract. AsyncAPI CLI validates the document and follows its $ref into the schema.
+      - name: Event contract (AsyncAPI)
+        env:
+          SUPPRESS_NO_CONFIG_WARNING: "true"   # quiets a start-up warning of a library inside the CLI
+        run: npx --yes @asyncapi/cli@5.0.7 validate docs/api/events.asyncapi.yaml --fail-severity warn
+      # POC 4, Stage 4: usage-service's own document (what it receives and what it sends).
+      - name: Event contract of usage-service (AsyncAPI)
+        env:
+          SUPPRESS_NO_CONFIG_WARNING: "true"
+        run: npx --yes @asyncapi/cli@5.0.7 validate docs/api/usage-events.asyncapi.yaml --fail-severity warn
+      - uses: actions/setup-python@v7
+        with: { python-version: "3.14" }
+      # Every valid-*.json must pass the schema and every invalid-*.json must fail, with date-time checked (A3).
+      - name: Event examples against the event schema
+        run: |
+          pip install -r scripts/requirements.txt
+          python scripts/check-event-examples.py
 
   java-build-test:
     needs: [secret-scan, dependency-scan]
@@ -181,11 +200,34 @@ jobs:
           path: 02-python-transformation-api/htmlcov
           if-no-files-found: ignore
 
+  # POC 4, Stage 4: the third service. mvn verify runs its unit, slice and Testcontainers tests and the coverage gate.
+  # GitHub's ubuntu-latest runners have Docker, so Testcontainers starts a real Kafka and PostgreSQL here as it does on
+  # the learner's machine; no services: block is needed.
+  usage-build-test:
+    needs: [secret-scan, dependency-scan]
+    runs-on: ubuntu-latest
+    if: >
+      github.event_name == 'pull_request' ||
+      (github.event_name == 'push' &&
+        (github.ref == 'refs/heads/develop' || startsWith(github.ref, 'refs/heads/feature/')))
+    steps:
+      - uses: actions/checkout@v7            # the whole repository: the tests read the contracts in docs/api
+      - uses: actions/setup-java@v6
+        with: { distribution: temurin, java-version: "21", cache: maven }
+      - working-directory: 03-java-usage-service
+        run: mvn -B verify
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: usage-jacoco-report
+          path: 03-java-usage-service/target/site/jacoco
+          if-no-files-found: ignore
+
   # Pull requests only: build each image and scan it, push nothing. A vulnerable image blocks a merge before it
   # reaches develop. fail-fast is off so that one vulnerable image does not hide the result for the other.
   image-scan:
     name: image-scan (${{ matrix.image }})
-    needs: [java-build-test, python-build-test]
+    needs: [java-build-test, python-build-test, usage-build-test]
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     strategy:
@@ -194,6 +236,7 @@ jobs:
         include:
           - { image: eai-java-gateway,     context: 01-java-ingestion-service }
           - { image: eai-python-validator, context: 02-python-transformation-api }
+          - { image: eai-usage-service,    context: 03-java-usage-service }
     steps:
       - uses: actions/checkout@v7
       - run: docker build -t ${{ matrix.image }}:pr ./${{ matrix.context }}
