@@ -11,6 +11,10 @@
 | [010](ADR-010-poc2-separate-repository.md) | POC 2 is carried out in a separate repository | Accepted |
 | [011](ADR-011-problem-details.md) | One error format, RFC 9457 problem details, in both services | Accepted |
 | [012](ADR-012-base-image-policy.md) | Base images by version tag, updated at build time, scanned every night, proposed by Dependabot | Accepted |
+| [015](ADR-015-transactional-outbox-and-debezium.md) | Events leave each service through a transactional outbox, published by Debezium and routed by event kind | Accepted |
+| [016](ADR-016-event-contracts.md) | Event contracts in AsyncAPI and JSON Schema, registered with a backward rule, checked in CI and tests | Accepted |
+| [017](ADR-017-usage-service-consumer-and-producer.md) | usage-service keeps daily totals idempotently and publishes its own event through its own outbox | Accepted |
+| [018](ADR-018-notification-service-and-failure-of-one-party.md) | notification-service is a further party in Python; a party that fails retries, dead-letters and replays on its own | Accepted |
 
 Numbers 007, 013 and 014 are in [`db-lab`](https://github.com/nikmar0808/db-lab/tree/main/docs/adr) (where audit data lives; the lab's repository and branching; local MongoDB and Atlas). Numbers 008 and 009 belong to
 `eai-azure-poc` (edge layer, Azure delivery pipeline) and are not copied here.
