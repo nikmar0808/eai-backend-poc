@@ -1,0 +1,44 @@
+# The database migrations as a Job: Compose's one-shot service db-migrate (ADR-006), run once to completion.
+# Kubernetes has no depends_on, so the order is kept in two places: the init container below waits until PostgreSQL
+# answers, and scripts/k8s-deploy.ps1 waits for this Job to complete before it starts python-validator.
+# A finished Job cannot be changed; the deploy script deletes it and creates it again at every run, and Alembic does
+# nothing when the database is already at the latest migration.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: db-migrate
+  labels:
+    app: db-migrate
+    app.kubernetes.io/part-of: eai
+spec:
+  backoffLimit: 3                      # up to 3 retries (a new pod each time) before the Job is marked Failed
+  template:
+    metadata:
+      labels:
+        app: db-migrate
+        app.kubernetes.io/part-of: eai
+    spec:
+      restartPolicy: Never             # a failed pod is not restarted in place; the Job makes a new one
+      initContainers:
+        # Runs to completion before the main container starts: loops until the server accepts connections.
+        - name: wait-for-postgres
+          image: postgres:16-alpine    # for its pg_isready command only
+          command: ["sh", "-c", "until pg_isready -h postgres-db -p 5432 -U smart_meter_admin; do echo waiting for postgres-db; sleep 2; done"]
+          resources:
+            requests: { memory: 16Mi, cpu: 10m }
+            limits: { memory: 64Mi }
+      containers:
+        - name: alembic
+          image: localhost:5001/eai-python-validator:dev   # the service's own image, which holds the migrations
+          imagePullPolicy: Always      # the tag "dev" is reused for every build: always ask the registry for the newest
+          command: ["alembic", "upgrade", "head"]
+          env:
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: eai-secrets, key: POSTGRES_PASSWORD }
+            # $(POSTGRES_PASSWORD) is filled in by Kubernetes from the variable defined just above (it must come first).
+            - name: DATABASE_URL
+              value: postgresql+psycopg://smart_meter_admin:$(POSTGRES_PASSWORD)@postgres-db:5432/smart_meter_warehouse
+          resources:
+            requests: { memory: 128Mi, cpu: 100m }
+            limits: { memory: 256Mi }
