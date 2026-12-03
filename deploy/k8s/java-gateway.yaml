@@ -1,0 +1,82 @@
+# java-gateway, the Spring Boot entry point (an OAuth2 resource server since POC 2), as a Deployment and its Service.
+# The same image and settings as docker-compose.dev.yml plus docker-compose.security.yml. One copy: it needs about
+# 300 MiB, and Stage 6 practises a rolling update on it.
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: java-gateway
+  labels:
+    app: java-gateway
+    app.kubernetes.io/part-of: eai
+spec:
+  selector:
+    app: java-gateway
+  ports:
+    - name: http
+      port: 8081
+      targetPort: 8081
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: java-gateway
+  labels:
+    app: java-gateway
+    app.kubernetes.io/part-of: eai
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: java-gateway
+  template:
+    metadata:
+      labels:
+        app: java-gateway
+        app.kubernetes.io/part-of: eai
+    spec:
+      containers:
+        - name: java-gateway
+          image: localhost:5001/eai-java-gateway:dev
+          imagePullPolicy: Always
+          ports:
+            - name: http
+              containerPort: 8081
+          # envFrom loads EVERY key of the ConfigMap as a variable of the same name: the JWT settings, the Python
+          # address, TZ, and also KC_HOSTNAME (unused by the gateway, harmless).
+          envFrom:
+            - configMapRef:
+                name: eai-config
+          env:
+            - name: SERVER_PORT
+              value: "8081"
+            - name: INTEGRATION_PYTHON_AUTH-TOKEN    # the X-EAI-TOKEN the gateway sends to Python
+              valueFrom:
+                secretKeyRef: { name: eai-secrets, key: API_SECURITY_TOKEN }
+            # India time, and a heap sized from the container's memory limit: 75% of 512 MiB. Without the second
+            # flag the JVM takes a quarter of the limit.
+            - name: JAVA_TOOL_OPTIONS
+              value: -Duser.timezone=Asia/Kolkata -XX:MaxRAMPercentage=75
+            - name: SPRINGDOC_ENABLED
+              value: "true"
+          # Start-up: Spring Boot opens its port when it has started. A TCP check, because /health also asks Python,
+          # and a slow Python must not count as a gateway that failed to start. Up to 24 x 5 s = 2 minutes.
+          startupProbe:
+            tcpSocket: { port: http }
+            periodSeconds: 5
+            failureThreshold: 24
+          # Readiness: /health answers 503 when Python is down, so the gateway leaves its Service at the same moment
+          # (it could not serve a batch anyway).
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 3
+          # Liveness: the process still accepts connections. Not /health: a Python outage must not restart the gateway.
+          livenessProbe:
+            tcpSocket: { port: http }
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            requests: { memory: 384Mi, cpu: 200m }
+            limits: { memory: 512Mi }

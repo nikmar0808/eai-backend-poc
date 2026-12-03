@@ -1,0 +1,24 @@
+# Ordinary settings shared by the backend's pods, in one place (Overview, lesson A6). Passwords and tokens are NOT
+# here: they are in the Secret eai-secrets, which scripts/k8s-deploy.ps1 creates from the local .env file.
+# No namespace is written in any file of deploy/k8s: the deploy script chooses it (-n eai), so the same files can be
+# applied to another namespace or another cluster unchanged.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: eai-config
+  labels:
+    app.kubernetes.io/part-of: eai              # a standard label: which application these objects belong to
+data:
+  # Every container runs on India time, as in Compose.
+  TZ: Asia/Kolkata
+  # The name Keycloak writes into every token as its issuer, whichever address a caller used (as in Compose).
+  KC_HOSTNAME: http://localhost:8180
+  # What the gateway DEMANDS in a token's iss claim: a name to compare, character for character, not an address to call.
+  SECURITY_JWT_ISSUER: http://localhost:8180/realms/eai
+  # Where the gateway FETCHES Keycloak's public keys: the Service name keycloak, port 8080, inside the cluster.
+  SECURITY_JWT_JWK_SET_URI: http://keycloak:8080/realms/eai/protocol/openid-connect/certs
+  # Which API the token must be meant for.
+  SECURITY_JWT_AUDIENCE: eai-gateway
+  # Where the gateway sends validated batches: the Service name python-validator, port 8082.
+  # The key contains a hyphen because the gateway's application.properties reads exactly this name (as in Compose).
+  INTEGRATION_PYTHON_BASE-URL: http://python-validator:8082

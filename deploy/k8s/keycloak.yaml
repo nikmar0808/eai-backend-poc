@@ -1,0 +1,88 @@
+# Keycloak, the identity provider (POC 2), as one Deployment and its Service. The same image, mode and realm as
+# docker-compose.security.yml. start-dev keeps its data in an embedded database inside the container, so the realm is
+# imported again at every start and there can be only one copy. Production runs "start" with an external database,
+# two or more copies and TLS (or a managed identity service such as Amazon Cognito, Entra ID or Okta).
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: keycloak                       # the gateway fetches keys from http://keycloak:8080 (eai-config)
+  labels:
+    app: keycloak
+    app.kubernetes.io/part-of: eai
+spec:
+  selector:
+    app: keycloak
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: keycloak
+  labels:
+    app: keycloak
+    app.kubernetes.io/part-of: eai
+spec:
+  replicas: 1                          # start-dev: one copy only (its embedded database cannot be shared)
+  selector:
+    matchLabels:
+      app: keycloak
+  template:
+    metadata:
+      labels:
+        app: keycloak
+        app.kubernetes.io/part-of: eai
+    spec:
+      containers:
+        - name: keycloak
+          image: quay.io/keycloak/keycloak:26.6.2
+          args: ["start-dev", "--import-realm"]    # development mode; load every realm file in data/import
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: management                     # health endpoints live on Keycloak's management port
+              containerPort: 9000
+          env:
+            - name: KC_BOOTSTRAP_ADMIN_USERNAME    # the console's administrator, created at first start
+              value: admin
+            - name: KC_BOOTSTRAP_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: eai-secrets, key: KEYCLOAK_ADMIN_PASSWORD }
+            - name: KC_HOSTNAME                    # the issuer name written into every token
+              valueFrom:
+                configMapKeyRef: { name: eai-config, key: KC_HOSTNAME }
+            - name: KC_HEALTH_ENABLED              # serve /health/ready and /health/live on port 9000
+              value: "true"
+            - name: KEYCLOAK_CLIENT_SECRET         # read by the ${KEYCLOAK_CLIENT_SECRET} placeholder of the realm file
+              valueFrom:
+                secretKeyRef: { name: eai-secrets, key: KEYCLOAK_CLIENT_SECRET }
+            - name: TZ
+              valueFrom:
+                configMapKeyRef: { name: eai-config, key: TZ }
+          startupProbe:                # Keycloak takes 30 to 90 s to start and import the realm: allow 5 minutes
+            httpGet: { path: /health/ready, port: management }
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:              # ready to issue tokens
+            httpGet: { path: /health/ready, port: management }
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:               # the process itself is alive (Keycloak's own liveness endpoint)
+            httpGet: { path: /health/live, port: management }
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            requests: { memory: 512Mi, cpu: 200m }
+            limits: { memory: 1Gi }
+          volumeMounts:
+            - name: realm
+              mountPath: /opt/keycloak/data/import
+              readOnly: true
+      volumes:
+        - name: realm
+          configMap:
+            name: keycloak-realm       # made by scripts/k8s-deploy.ps1 from keycloak/eai-realm.json (one source)

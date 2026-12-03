@@ -1,0 +1,88 @@
+# python-validator, the FastAPI service that validates and stores readings, as a Deployment of two copies and its
+# Service. The same image and settings as docker-compose.dev.yml. Two copies, spread over the two workers, so that one
+# can be lost (a crash, a node drained) without a gap; it is light (about 100 MiB each).
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: python-validator               # the gateway calls http://python-validator:8082 (eai-config)
+  labels:
+    app: python-validator
+    app.kubernetes.io/part-of: eai
+spec:
+  selector:
+    app: python-validator
+  ports:
+    - name: http
+      port: 8082
+      targetPort: 8082
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: python-validator
+  labels:
+    app: python-validator
+    app.kubernetes.io/part-of: eai
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: python-validator
+  template:
+    metadata:
+      labels:
+        app: python-validator
+        app.kubernetes.io/part-of: eai
+    spec:
+      # Spread the copies over the nodes: at most 1 more copy on any node than on another (maxSkew 1), counting by
+      # node name. ScheduleAnyway: prefer spreading, but still run both copies if only one node has room. This is the
+      # rule that would have put the two coredns pods on different nodes.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app: python-validator
+          # Count only pods of the SAME version (the same pod-template-hash label, which each ReplicaSet stamps on its
+          # pods). Without this line, during a rolling update the old pods still shutting down are counted too, and
+          # both new pods can land on one node (seen in the pre-check).
+          matchLabelKeys:
+            - pod-template-hash
+      containers:
+        - name: python-validator
+          image: localhost:5001/eai-python-validator:dev
+          imagePullPolicy: Always      # "dev" is reused for every build; a new pod always pulls the newest
+          ports:
+            - name: http
+              containerPort: 8082
+          env:
+            - name: API_SECURITY_TOKEN           # the token the gateway must send (X-EAI-TOKEN)
+              valueFrom:
+                secretKeyRef: { name: eai-secrets, key: API_SECURITY_TOKEN }
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: eai-secrets, key: POSTGRES_PASSWORD }
+            - name: DATABASE_URL                 # built from the password above; postgres-db is the Service's name
+              value: postgresql+psycopg://smart_meter_admin:$(POSTGRES_PASSWORD)@postgres-db:5432/smart_meter_warehouse
+            - name: TZ
+              valueFrom:
+                configMapKeyRef: { name: eai-config, key: TZ }
+          # Readiness: /health runs SELECT 1 and answers 503 when the database is unreachable, so the pod leaves the
+          # Service while PostgreSQL is down and returns by itself when it is back.
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            initialDelaySeconds: 3
+            periodSeconds: 10
+            timeoutSeconds: 3
+          # Liveness: "/" answers without touching the database. A database outage must not get these pods killed
+          # (Overview, lesson A7: liveness never depends on another service).
+          livenessProbe:
+            httpGet: { path: /, port: http }
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            requests: { memory: 128Mi, cpu: 100m }
+            limits: { memory: 256Mi }

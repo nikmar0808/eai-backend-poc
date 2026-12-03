@@ -1,0 +1,34 @@
+# Builds the backend's images from their Dockerfiles and pushes them to the local registry, where the cluster pulls
+# them from (Stage 0). The cluster never sees the images in Docker Desktop's own list; only the registry.
+#   localhost:5001/eai-java-gateway:dev        from 01-java-ingestion-service
+#   localhost:5001/eai-python-validator:dev    from 02-python-transformation-api
+# The tag "dev" is reused for every build, and the pods ask for the newest copy each time they start
+# (imagePullPolicy: Always). Stage 4 replaces this with one tag per commit, as CI does on a real project.
+# Usage (from the repository root):
+#   powershell -ExecutionPolicy Bypass -File scripts\k8s-images.ps1
+param(
+    [string]$Registry = 'localhost:5001',   # a name inside image names, read by Docker's engine (Stage 0, Part A)
+    [string]$Tag = 'dev'
+)
+$ErrorActionPreference = 'Continue'
+$repo = Split-Path -Parent $PSScriptRoot
+function Fail([string]$message) { Write-Host "FAILED: $message" -ForegroundColor Red; exit 1 }
+
+# Each line: the image's name in the registry, and the folder holding its Dockerfile.
+$images = @(
+    @{ Name = 'eai-java-gateway';     Folder = '01-java-ingestion-service' },
+    @{ Name = 'eai-python-validator'; Folder = '02-python-transformation-api' }
+)
+foreach ($image in $images) {
+    $ref = "$Registry/$($image.Name):$Tag"
+    Write-Host "== build $ref" -ForegroundColor Cyan
+    # The same build Compose does, under the registry's name. Docker reuses cached layers from earlier builds.
+    docker build -t $ref (Join-Path $repo $image.Folder)
+    if ($LASTEXITCODE -ne 0) { Fail "docker build of $ref" }
+    Write-Host "== push $ref" -ForegroundColor Cyan
+    docker push $ref
+    if ($LASTEXITCODE -ne 0) { Fail "docker push of $ref (is the registry running? scripts\kind-up.ps1)" }
+}
+# The registry's own list, through its address on this machine (127.0.0.1, not localhost).
+$catalog = (Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$($Registry.Split(':')[1])/v2/_catalog").Content
+Write-Host "Registry now holds: $catalog" -ForegroundColor Green
