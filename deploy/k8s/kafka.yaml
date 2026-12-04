@@ -1,0 +1,80 @@
+# Kafka, run by the Strimzi operator (Overview, lesson A11). Two resources replace Compose's "kafka" service:
+#   KafkaNodePool  WHICH pods exist and what they are: here one pod that is both controller and broker, its disk,
+#                  its memory and the JVM heap (in Compose: KAFKA_PROCESS_ROLES, the volume, KAFKA_HEAP_OPTS)
+#   Kafka          the cluster as a whole: Kafka version, listeners (the "doors"), broker settings, and the
+#                  Topic Operator that turns KafkaTopic resources into real topics
+# The operator reads both and creates the pods, Services, certificates and configuration itself. Only the v1 API is
+# accepted by Strimzi 1.x; files written for v1beta2 (most tutorials) are refused.
+# No namespace here: scripts/k8s-deploy.ps1 applies this file with -n (default eai), as for Stage 1's files.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaNodePool
+metadata:
+  name: dual-role                       # pod names become <cluster>-<pool>-<id>: eai-dual-role-0
+  labels:
+    strimzi.io/cluster: eai             # the Kafka resource below that this pool belongs to
+    app.kubernetes.io/part-of: eai
+spec:
+  replicas: 1                           # one Kafka pod, as in Compose (production: 3 or more brokers)
+  roles:                                # KRaft: this one process is both controller and broker, as in Compose.
+    - controller                        # production separates them: 3 controllers and 3+ brokers in two pools
+    - broker
+  storage:
+    type: persistent-claim              # a PersistentVolumeClaim per pod (lesson A9): events survive a pod restart
+    size: 2Gi
+    deleteClaim: false                  # deleting the Kafka resource keeps the claim (and the events), like Compose's volume
+  resources:
+    requests: { memory: 768Mi, cpu: 200m }
+    limits: { memory: 1Gi }             # as Compose's memory limit; no CPU limit (Stage 1, lesson A8)
+  jvmOptions:
+    -Xms: 512m                          # the same fixed heap as Compose's KAFKA_HEAP_OPTS; the rest of the limit is
+    -Xmx: 512m                          # left for the operating system's page cache, which Kafka relies on
+---
+apiVersion: kafka.strimzi.io/v1
+kind: Kafka
+metadata:
+  name: eai                             # the cluster's name: Services become eai-kafka-bootstrap, eai-kafka-brokers
+  labels:
+    app.kubernetes.io/part-of: eai
+spec:
+  kafka:
+    version: 4.3.1                      # the newest Kafka Strimzi 1.3.x supports (POC 4's Compose: 4.4.0)
+    listeners:
+      # The door for programs inside the cluster: the backend's services and Kafka Connect, through the Service
+      # eai-kafka-bootstrap:9092 (Compose: the INTERNAL door kafka:19092).
+      - name: plain
+        port: 9092
+        type: internal
+        tls: false
+      # The door for programs on the laptop (kafka_lag.py, the e2e tests), reached through kubectl port-forward from
+      # 127.0.0.1:9092 to this port on the broker pod. Kafka tells every client the address to use for each broker
+      # ("advertises" it); here it advertises 127.0.0.1:9092, which is exactly where the forward listens on the
+      # laptop (Compose: the HOST door). With more than one broker each would need its own forwarded port.
+      - name: laptop
+        port: 9094
+        type: internal
+        tls: false
+        configuration:
+          brokers:
+            - broker: 0                 # the node ID of eai-dual-role-0
+              advertisedHost: 127.0.0.1
+              advertisedPort: 9092
+    config:
+      # One broker can hold only one copy of anything: every internal topic and default set to 1 (production: 3).
+      offsets.topic.replication.factor: 1
+      transaction.state.log.replication.factor: 1
+      transaction.state.log.min.isr: 1
+      share.coordinator.state.topic.replication.factor: 1
+      share.coordinator.state.topic.min.isr: 1
+      default.replication.factor: 1
+      min.insync.replicas: 1
+      # Topics are created from KafkaTopic resources only, never by accident (as in Compose).
+      auto.create.topics.enable: false
+      # Start a new group's first rebalance at once, instead of waiting 3 seconds for more members (as in Compose).
+      group.initial.rebalance.delay.ms: 0
+  entityOperator:
+    # The Topic Operator watches KafkaTopic resources and creates, changes or deletes the real topics to match.
+    # The User Operator (KafkaUser resources: users and permissions) is left out: no authentication here.
+    topicOperator:
+      resources:
+        requests: { memory: 256Mi, cpu: 50m }
+        limits: { memory: 512Mi }

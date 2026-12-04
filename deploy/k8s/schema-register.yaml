@@ -1,0 +1,42 @@
+# Compose's one-shot service schema-register as a Job: runs scripts/event-schemas.py register against the registry.
+# In Compose the script and schemas came from the repository through a bind mount; a pod cannot see the repository,
+# so scripts/k8s-deploy.ps1 copies the script and the three schema files into the ConfigMap event-schemas, and the
+# volume below lays them out in the same folders the script expects (scripts/, docs/api/events/).
+# The script waits up to two minutes for the registry itself, so no init container is needed.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: schema-register
+  labels:
+    app: schema-register
+    app.kubernetes.io/part-of: eai
+spec:
+  backoffLimit: 3
+  template:
+    metadata:
+      labels:
+        app: schema-register
+        app.kubernetes.io/part-of: eai
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: register
+          image: python:3.14-slim      # as in Compose: the script needs only Python's standard library
+          workingDir: /repo
+          command: ["python", "scripts/event-schemas.py", "register", "http://schema-registry:8080"]
+          volumeMounts:
+            - name: files
+              mountPath: /repo
+              readOnly: true
+          resources:
+            requests: { memory: 32Mi, cpu: 50m }
+            limits: { memory: 128Mi }
+      volumes:
+        - name: files
+          configMap:
+            name: event-schemas
+            items:                     # each key of the ConfigMap, placed at the path the script reads it from
+              - { key: event-schemas.py, path: scripts/event-schemas.py }
+              - { key: readings-stored.schema.json, path: docs/api/events/readings-stored.schema.json }
+              - { key: voltage-excursion-detected.schema.json, path: docs/api/events/voltage-excursion-detected.schema.json }
+              - { key: usage-threshold-exceeded.schema.json, path: docs/api/events/usage-threshold-exceeded.schema.json }
