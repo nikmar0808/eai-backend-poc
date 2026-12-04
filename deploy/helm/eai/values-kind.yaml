@@ -4,3 +4,5 @@
 image:
   registry: localhost:5001  # the local registry linked to kind; "localhost" is read by the nodes' containerd, not by Windows
 storageClass: standard      # kind's StorageClass: a folder on the node
+monitoring:
+  enabled: true             # this cluster runs the monitoring stack (scripts\k8s-monitoring.ps1, Stage 5)
