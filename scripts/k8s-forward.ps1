@@ -4,7 +4,7 @@
 #   127.0.0.1:8180 -> keycloak:8080  127.0.0.1:5432 -> postgres-db
 #   127.0.0.1:8083 -> Kafka Connect's REST API (Stage 2)
 #   127.0.0.1:8085 -> schema-registry:8080 (Stage 2)
-#   127.0.0.1:9092 -> the Kafka broker pod's "laptop" listener, port 9094 (Stage 2; see deploy\k8s\kafka.yaml)
+#   127.0.0.1:9092 -> the Kafka broker pod's "laptop" listener, port 9094 (Stage 2; see deploy\helm\eai\templates\kafka\kafka.yaml)
 #   127.0.0.1:8084 -> usage-service's read endpoint and health (Stage 3)
 #   127.0.0.1:8087 -> notification-service's read endpoint and health (Stage 3)
 # Each forward runs as a hidden kubectl process; their process numbers are kept in a file in %TEMP%, so -Stop can end
