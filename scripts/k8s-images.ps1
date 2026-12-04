@@ -3,6 +3,8 @@
 #   localhost:5001/eai-java-gateway:dev        from 01-java-ingestion-service
 #   localhost:5001/eai-python-validator:dev    from 02-python-transformation-api
 #   localhost:5001/eai-kafka-connect:dev       from deploy/kafka-connect (Stage 2: Strimzi's Kafka image + Debezium)
+#   localhost:5001/eai-usage-service:dev       from 03-java-usage-service (Stage 3)
+#   localhost:5001/eai-notification-service:dev from 04-python-notification-service (Stage 3)
 # The tag "dev" is reused for every build, and the services' pods ask for the newest copy each time they start
 # (imagePullPolicy: Always). The Kafka Connect pod is made by Strimzi, which uses IfNotPresent: a node that already
 # holds eai-kafka-connect:dev keeps using its copy (Stage 2, Part A, A6). Stage 4 replaces all this with one tag per
@@ -21,7 +23,9 @@ function Fail([string]$message) { Write-Host "FAILED: $message" -ForegroundColor
 $images = @(
     @{ Name = 'eai-java-gateway';     Folder = '01-java-ingestion-service' },
     @{ Name = 'eai-python-validator'; Folder = '02-python-transformation-api' },
-    @{ Name = 'eai-kafka-connect';    Folder = 'deploy\kafka-connect' }
+    @{ Name = 'eai-kafka-connect';    Folder = 'deploy\kafka-connect' },
+    @{ Name = 'eai-usage-service';    Folder = '03-java-usage-service' },
+    @{ Name = 'eai-notification-service'; Folder = '04-python-notification-service' }
 )
 foreach ($image in $images) {
     $ref = "$Registry/$($image.Name):$Tag"
