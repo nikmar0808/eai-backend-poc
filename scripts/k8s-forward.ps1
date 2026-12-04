@@ -5,9 +5,12 @@
 #   127.0.0.1:8083 -> Kafka Connect's REST API (Stage 2)
 #   127.0.0.1:8085 -> schema-registry:8080 (Stage 2)
 #   127.0.0.1:9092 -> the Kafka broker pod's "laptop" listener, port 9094 (Stage 2; see deploy\k8s\kafka.yaml)
+#   127.0.0.1:8084 -> usage-service's read endpoint and health (Stage 3)
+#   127.0.0.1:8087 -> notification-service's read endpoint and health (Stage 3)
 # Each forward runs as a hidden kubectl process; their process numbers are kept in a file in %TEMP%, so -Stop can end
 # exactly those. A forward follows ONE pod: when that pod is replaced, the forward stops working; run this again.
-# Forwards whose Service or pod does not exist (for example Kafka before Stage 2 is deployed) report NOT open.
+# Forwards whose Service or pod does not exist (for example Kafka before Stage 2 is deployed, or the two consumers
+# before Stage 3) report NOT open.
 # Usage (from the repository root):
 #   powershell -ExecutionPolicy Bypass -File scripts\k8s-forward.ps1          # (re)open all
 #   powershell -ExecutionPolicy Bypass -File scripts\k8s-forward.ps1 -Stop    # close them
@@ -28,7 +31,9 @@ $forwards = @(
     @{ Target = 'service/postgres-db';           Local = 5432; Remote = 5432 },
     @{ Target = 'service/eai-connect-connect-api'; Local = 8083; Remote = 8083 },
     @{ Target = 'service/schema-registry';       Local = 8085; Remote = 8080 },
-    @{ Target = 'pod/eai-dual-role-0';           Local = 9092; Remote = 9094 }
+    @{ Target = 'pod/eai-dual-role-0';           Local = 9092; Remote = 9094 },
+    @{ Target = 'service/usage-service';         Local = 8084; Remote = 8084 },
+    @{ Target = 'service/notification-service';  Local = 8087; Remote = 8087 }
 )
 
 # Close forwards opened earlier by this script (always first, so that running it again replaces them).

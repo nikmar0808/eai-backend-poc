@@ -1,0 +1,57 @@
+# The outbox clean-up as a CronJob: Kubernetes starts a Job from it on a schedule, here once a night. It runs
+# scripts/outbox-clean-up.sql (unchanged: deletes outbox rows older than one day) against both outboxes, python-
+# validator's and usage-service's. In Compose the script was run by hand. Debezium reads changes from the WAL and its
+# outbox router ignores deletes, so nothing is published. scripts/k8s-deploy.ps1 makes the ConfigMap
+# outbox-clean-up-sql from the script; Part C starts one run by hand instead of waiting for the night.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: outbox-clean-up
+  labels:
+    app: outbox-clean-up
+    app.kubernetes.io/part-of: eai
+spec:
+  schedule: "13 3 * * *"               # minute hour day-of-month month day-of-week: every day at 03:13
+  timeZone: Asia/Kolkata               # the schedule is India time (without this line it would be the cluster's UTC)
+  concurrencyPolicy: Forbid            # never start a run while the previous one is still going
+  startingDeadlineSeconds: 3600        # a run missed by up to an hour (cluster stopped) still starts; older ones are skipped
+  successfulJobsHistoryLimit: 1        # keep the last finished Job (and its log) for a look
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        metadata:
+          labels:
+            app: outbox-clean-up
+            app.kubernetes.io/part-of: eai
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: psql
+              image: postgres:16-alpine
+              env:
+                - name: PGHOST
+                  value: postgres-db
+                - name: PGUSER
+                  value: smart_meter_admin   # the administrator may connect to both databases
+                - name: PGPASSWORD
+                  valueFrom:
+                    secretKeyRef: { name: eai-secrets, key: POSTGRES_PASSWORD }
+              # The same script once per database; psql prints "DELETE <n>" for each. "|| exit 1" fails the Job if
+              # either run fails.
+              command:
+                - sh
+                - -c
+                - 'for db in smart_meter_warehouse usage; do echo "== $db"; psql -v ON_ERROR_STOP=1 -d "$db" -f /scripts/outbox-clean-up.sql || exit 1; done'
+              volumeMounts:
+                - name: sql
+                  mountPath: /scripts
+                  readOnly: true
+              resources:
+                requests: { memory: 32Mi, cpu: 50m }
+                limits: { memory: 128Mi }
+          volumes:
+            - name: sql
+              configMap:
+                name: outbox-clean-up-sql

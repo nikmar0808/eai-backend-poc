@@ -1,0 +1,94 @@
+# usage-service (POC 4, Stage 4), the Java consumer of meter-readings-stored, as a Deployment and its Service.
+# It keeps daily totals in its own database "usage" (made by the Job usage-db-setup) and, when a meter's day crosses
+# the threshold, writes UsageThresholdExceeded to its own outbox, which the second connector publishes to usage-alerts.
+# Flyway, inside the service, creates and migrates its tables when it starts: no separate migrations Job.
+# The same image and settings as docker-compose.events.yml. One copy; Part C scales it to two to watch Kafka share
+# the partitions between them.
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: usage-service                  # the read endpoint (and the e2e suite's health check), through 127.0.0.1:8084
+  labels:
+    app: usage-service
+    app.kubernetes.io/part-of: eai
+spec:
+  selector:
+    app: usage-service
+  ports:
+    - name: http
+      port: 8084
+      targetPort: 8084
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: usage-service
+  labels:
+    app: usage-service
+    app.kubernetes.io/part-of: eai
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: usage-service
+  template:
+    metadata:
+      labels:
+        app: usage-service
+        app.kubernetes.io/part-of: eai
+    spec:
+      containers:
+        - name: usage-service
+          image: localhost:5001/eai-usage-service:dev
+          imagePullPolicy: Always      # "dev" is reused for every build; a new pod always pulls the newest
+          ports:
+            - name: http
+              containerPort: 8084
+          env:
+            # Its own database and user (application.properties builds the JDBC URL from the host).
+            - name: USAGE_DB_HOST
+              value: postgres-db       # the PostgreSQL Service (Stage 1), as in Compose
+            - name: USAGE_DB_USER
+              value: usage_app
+            - name: USAGE_DB_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: eai-secrets, key: USAGE_DB_PASSWORD }
+            # Kafka's door for programs inside the cluster: the plain listener, through the bootstrap Service (Stage 2).
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              value: eai-kafka-bootstrap:9092
+            # The day's threshold per meter, in kWh: the same low value as Compose, which the e2e tests rely on.
+            - name: USAGE_THRESHOLD_KWH
+              value: "10.0"
+            - name: TZ
+              valueFrom:
+                configMapKeyRef: { name: eai-config, key: TZ }
+            # India time for the JVM (the JDBC driver passes it to PostgreSQL), and a heap sized from the container's
+            # memory limit: 75% of 768 MiB.
+            - name: JAVA_TOOL_OPTIONS
+              value: -Duser.timezone=Asia/Kolkata -XX:MaxRAMPercentage=75
+            # Spring Boot's two probe addresses, /actuator/health/liveness and /actuator/health/readiness. Spring Boot
+            # switches them on by itself when it sees it runs on Kubernetes; said here explicitly so nothing depends on
+            # that detection.
+            - name: MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED
+              value: "true"
+          # Start-up: Spring Boot plus Flyway take tens of seconds. Up to 36 x 5 s = 3 minutes before liveness applies.
+          startupProbe:
+            httpGet: { path: /actuator/health/liveness, port: http }
+            periodSeconds: 5
+            failureThreshold: 36
+          # Readiness: whether the pod should receive requests through its Service (only the read endpoint does).
+          readinessProbe:
+            httpGet: { path: /actuator/health/readiness, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 3
+          # Liveness: Spring's own "the application is not broken" state. It does not ask the database or Kafka, so an
+          # outage of either never gets the pod restarted (Overview, lesson A7).
+          livenessProbe:
+            httpGet: { path: /actuator/health/liveness, port: http }
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            requests: { memory: 384Mi, cpu: 100m }
+            limits: { memory: 768Mi }  # as Compose's limit; no CPU limit (Stage 1, lesson A8)

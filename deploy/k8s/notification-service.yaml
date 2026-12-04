@@ -1,0 +1,75 @@
+# notification-service (POC 4, Stage 5), the Python consumer of grid-alerts and usage-alerts, as a Deployment and its
+# Service. It writes one notice per event in its own database "notification" and dead-letters what it cannot process
+# to <topic>.DLT. One process: uvicorn serves /health and the read endpoint, and the Kafka consumer runs on a thread.
+# The same image and settings as docker-compose.events.yml. Its tables come from the Job notification-db-migrate.
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: notification-service           # the read endpoint and /health, through 127.0.0.1:8087
+  labels:
+    app: notification-service
+    app.kubernetes.io/part-of: eai
+spec:
+  selector:
+    app: notification-service
+  ports:
+    - name: http
+      port: 8087
+      targetPort: 8087
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: notification-service
+  labels:
+    app: notification-service
+    app.kubernetes.io/part-of: eai
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: notification-service
+  template:
+    metadata:
+      labels:
+        app: notification-service
+        app.kubernetes.io/part-of: eai
+    spec:
+      containers:
+        - name: notification-service
+          image: localhost:5001/eai-notification-service:dev
+          imagePullPolicy: Always
+          ports:
+            - name: http
+              containerPort: 8087
+          env:
+            - name: NOTIFICATION_DB_HOST
+              value: postgres-db
+            - name: NOTIFICATION_DB_USER
+              value: notification_app
+            - name: NOTIFICATION_DB_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: eai-secrets, key: NOTIFICATION_DB_PASSWORD }
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              value: eai-kafka-bootstrap:9092
+            - name: TZ
+              valueFrom:
+                configMapKeyRef: { name: eai-config, key: TZ }
+          # Readiness: /health answers 503 when the database does not answer or the consumer has stopped, so the pod
+          # leaves its Service then (Compose's health check reads the same address).
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            initialDelaySeconds: 3
+            periodSeconds: 10
+            timeoutSeconds: 3
+          # Liveness: FastAPI's own description of the API, which the web server answers without the database or
+          # Kafka. Not /health: a database outage must not get the pod restarted (Overview, lesson A7).
+          livenessProbe:
+            httpGet: { path: /openapi.json, port: http }
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            requests: { memory: 128Mi, cpu: 50m }
+            limits: { memory: 256Mi }  # as Compose's limit

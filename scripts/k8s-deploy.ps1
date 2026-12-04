@@ -9,6 +9,12 @@
 #   7. the Job debezium-db-setup (Debezium's database user and publication); waits until it has completed
 #   8. the schema registry, then the Job schema-register; waits for both
 #   9. Kafka Connect and the outbox connector; waits until both are Ready
+#   Stage 3, the two consumers:
+#  10. usage-service's database and user (Job usage-db-setup), then usage-service; waits until it has rolled out
+#  11. Debezium's rights on that database (Job debezium-usage-setup), then the second connector; waits until Ready
+#  12. notification-service's database and user (Job notification-db-setup), its migrations (Job
+#      notification-db-migrate), then notification-service; waits until it has rolled out
+#  13. the nightly outbox clean-up (CronJob outbox-clean-up)
 # Safe to run again: "apply" changes only what differs; the Jobs are made again and do nothing new.
 # Usage (from the repository root; the images must have been pushed with scripts\k8s-images.ps1):
 #   powershell -ExecutionPolicy Bypass -File scripts\k8s-deploy.ps1
@@ -33,6 +39,23 @@ function Run-Job([string]$name, [string]$file, [int]$seconds) {
         Fail "the Job $name did not complete (its last log lines are above)"
     }
     kubectl @kc logs job/$name --all-containers --tail=12
+}
+# A ConfigMap made from one file of the repository, so that Compose and the cluster run the same file. The file's name
+# becomes the key, and the pod sees it as a file of that name where the ConfigMap is mounted.
+function File-ConfigMap([string]$name, [string]$relativePath) {
+    $file = Join-Path $repo $relativePath
+    kubectl @kc create configmap $name "--from-file=$file" --dry-run=client -o yaml | kubectl @kc apply -f -
+    if ($LASTEXITCODE -ne 0) { Fail "ConfigMap $name from $relativePath" }
+}
+# Apply one service's file, restart it if it was already running (a new image under the same tag, or changed Secrets,
+# reach a running pod only through a restart: step 5), and wait until it has rolled out.
+function Deploy-App([string]$name, [string]$file, [int]$seconds) {
+    $before = kubectl @kc get deployment $name -o name --ignore-not-found 2>$null
+    kubectl @kc apply -f (Join-Path $k8s $file)
+    if ($LASTEXITCODE -ne 0) { Fail "apply of $file" }
+    if ($before) { kubectl @kc rollout restart deployment/$name }
+    kubectl @kc rollout status deployment/$name --timeout="$($seconds)s"
+    if ($LASTEXITCODE -ne 0) { Fail "$name did not roll out (kubectl -n $Namespace describe pod -l app=$name)" }
 }
 
 # ---- 1. The namespace. "create --dry-run=client -o yaml | apply" turns a create command into an apply: it makes
@@ -118,7 +141,38 @@ if ($LASTEXITCODE -ne 0) { Fail "Kafka Connect did not become Ready (kubectl -n 
 kubectl @kc wait kafkaconnector/outbox-connector --for=condition=Ready --timeout=180s
 if ($LASTEXITCODE -ne 0) { Fail "the connector did not become Ready (kubectl -n $Namespace describe kafkaconnector outbox-connector)" }
 
+# ---- 10. usage-service. Its database and user first (as the administrator); Flyway, inside usage-service, then
+#      creates its tables, its outbox included, when the service starts.
+Say 'usage-service: its database (Job usage-db-setup), then the service'
+File-ConfigMap 'usage-db-sql' '03-java-usage-service\setup\create-database.sql'
+Run-Job 'usage-db-setup' 'usage-db-setup.yaml' 120
+Deploy-App 'usage-service' 'usage-service.yaml' 300
+
+# ---- 11. The second connector. Its Job needs usage-service's outbox table (step 10) and the role debezium (step 7).
+Say 'Debezium on usage-service''s database (Job debezium-usage-setup), then the usage outbox connector'
+File-ConfigMap 'debezium-usage-sql' 'debezium\setup-usage-db.sql'
+Run-Job 'debezium-usage-setup' 'debezium-usage-setup.yaml' 120
+kubectl @kc apply -f (Join-Path $k8s 'usage-outbox-connector.yaml')
+if ($LASTEXITCODE -ne 0) { Fail 'apply of usage-outbox-connector.yaml' }
+kubectl @kc wait kafkaconnector/usage-outbox-connector --for=condition=Ready --timeout=180s
+if ($LASTEXITCODE -ne 0) { Fail "the usage connector did not become Ready (kubectl -n $Namespace describe kafkaconnector usage-outbox-connector)" }
+
+# ---- 12. notification-service: database and user, migrations (Alembic, from the service's own image), the service.
+Say 'notification-service: its database (Job notification-db-setup), migrations (Job notification-db-migrate), the service'
+File-ConfigMap 'notification-db-sql' '04-python-notification-service\setup\create-database.sql'
+Run-Job 'notification-db-setup' 'notification-db-setup.yaml' 120
+Run-Job 'notification-db-migrate' 'notification-db-migrate.yaml' 180
+Deploy-App 'notification-service' 'notification-service.yaml' 180
+
+# ---- 13. The outbox clean-up, on a schedule. Applying a CronJob runs nothing now; Kubernetes starts a Job from it
+#      at the scheduled time.
+Say 'CronJob outbox-clean-up'
+File-ConfigMap 'outbox-clean-up-sql' 'scripts\outbox-clean-up.sql'
+kubectl @kc apply -f (Join-Path $k8s 'outbox-clean-up.yaml')
+if ($LASTEXITCODE -ne 0) { Fail 'apply of outbox-clean-up.yaml' }
+
 Say 'what runs'
 kubectl @kc get kafka,kafkanodepool,kafkatopic,kafkaconnect,kafkaconnector
+kubectl @kc get cronjobs
 kubectl @kc get pods -o wide
 Write-Host "Deployed to namespace $Namespace. Reach it with: powershell -ExecutionPolicy Bypass -File scripts\k8s-forward.ps1" -ForegroundColor Green
