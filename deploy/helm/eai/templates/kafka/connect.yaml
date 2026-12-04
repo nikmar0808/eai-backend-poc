@@ -48,6 +48,16 @@ spec:
   jvmOptions:
     -Xms: {{ .Values.connect.heapMin }}
     -Xmx: {{ .Values.connect.heapMax }}
+  {{- if .Values.monitoring.enabled }}
+  # Stage 5: the Connect worker's metrics (each connector task's state and records read), through the same JMX
+  # exporter as the broker; rules in the ConfigMap connect-metrics. Port 9404 (tcp-prometheus) on the Connect pod.
+  metricsConfig:
+    type: jmxPrometheusExporter
+    valueFrom:
+      configMapKeyRef:
+        name: connect-metrics
+        key: connect-metrics-config.yml
+  {{- end }}
 ---
 apiVersion: kafka.strimzi.io/v1
 kind: KafkaConnector

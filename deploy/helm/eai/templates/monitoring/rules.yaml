@@ -1,0 +1,32 @@
+{{- /*
+Stage 5: one alert rule. A PrometheusRule is another Prometheus Operator kind: Prometheus evaluates its expression
+every evaluation interval (30 s here); when the expression has results for longer than "for", the alert fires.
+Without Alertmanager (left out to save memory, Part A) a firing alert is seen in Prometheus and Grafana, not sent
+anywhere; production adds Alertmanager to route it to e-mail, Slack, PagerDuty or Teams.
+kafka_consumergroup_lag comes from Strimzi's Kafka Exporter: per group, topic and partition, the latest offset minus
+the group's committed offset. "sum by (consumergroup)" adds the partitions up, one number per group.
+clamp_min(..., 0): the exporter can report a small negative lag for a partition the group has committed nothing in
+yet (-1 per such partition); counted as 0 so it cannot hide real lag in another partition.
+The {{`{{ ... }}`}} parts are Prometheus' own template placeholders inside the alert's text; the backquotes make Helm
+write them out unchanged instead of filling them in itself.
+*/}}
+{{- if and .Values.monitoring.enabled (.Capabilities.APIVersions.Has "monitoring.coreos.com/v1/PrometheusRule") }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: eai-alerts
+  labels:
+    {{- include "eai.labels" (dict "ctx" $ "app" "monitoring") | nindent 4 }}
+spec:
+  groups:
+    - name: eai-kafka
+      rules:
+        - alert: ConsumerLagHigh
+          expr: sum by (consumergroup) (clamp_min(kafka_consumergroup_lag{consumergroup=~"usage-service|notification-service"}, 0)) > {{ .Values.monitoring.lagAlert.threshold }}
+          for: {{ .Values.monitoring.lagAlert.for }}
+          labels:
+            severity: warning
+          annotations:
+            summary: {{`"Consumer group {{ $labels.consumergroup }} is {{ $value }} events behind"`}}
+            description: {{`"The group has not read its topics' newest events for a while: is the consumer running (kubectl -n eai get pods), and is it failing on events (its log; the .DLT topics)?"`}}
+{{- end }}

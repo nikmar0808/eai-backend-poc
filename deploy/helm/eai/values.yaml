@@ -118,3 +118,21 @@ notificationService:
 outboxCleanUp:
   schedule: "13 3 * * *"    # every day at 03:13, India time
   suspend: false            # true: keep the CronJob but start no runs
+
+# ---- Monitoring (Stage 5) ----------------------------------------------------------------------------------------------------
+# What this chart adds when the cluster has the monitoring stack (scripts\k8s-monitoring.ps1: Prometheus, Grafana and the
+# Prometheus Operator). Off by default: a cluster without the stack has no PodMonitor or PrometheusRule kinds, and the
+# templates also check for those kinds before writing them.
+monitoring:
+  enabled: false
+  # Strimzi's Kafka Exporter: one small pod that reads every consumer group's committed offsets and every partition's
+  # latest offset, and publishes the difference (the lag) as metrics. POC 4's scripts\kafka_lag.py, as a service.
+  kafkaExporter:
+    resources:
+      requests: { memory: 64Mi, cpu: 50m }
+      limits: { memory: 128Mi }
+  # The alert rule (templates\monitoring\rules.yaml): a consumer group more than "threshold" events behind for longer
+  # than "for" fires ConsumerLagHigh.
+  lagAlert:
+    threshold: 10
+    for: 1m
