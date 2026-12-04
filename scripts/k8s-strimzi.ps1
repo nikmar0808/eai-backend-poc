@@ -37,4 +37,4 @@ if ($LASTEXITCODE -ne 0) { Fail 'helm install of the Strimzi operator failed' }
 Say 'operator pod and the resource kinds Strimzi added'
 kubectl --context $Context -n $Namespace get pods -o wide
 kubectl --context $Context get crd -o name | Select-String 'strimzi.io'
-Write-Host "Strimzi $Version is running. Next: scripts\k8s-images.ps1, then scripts\k8s-deploy.ps1" -ForegroundColor Green
+Write-Host "Strimzi $Version is running. Next: scripts\k8s-images.ps1, then scripts\k8s-helm.ps1" -ForegroundColor Green
