@@ -124,6 +124,20 @@ updates:
         update-types: ["version-update:semver-major"]
       - dependency-name: "python"
 
+  # POC 5, Stage 8: the Kafka Connect image's two FROM lines (deploy/kafka-connect/Dockerfile).
+  # - Strimzi's Kafka image is never proposed: its tag must match the Strimzi operator's release and kafka.version in the
+  #   Helm chart, so it moves only with a planned Strimzi upgrade, by hand.
+  # - Debezium's image: patch updates only. docker-compose.events.yml runs the same Debezium version, and Dependabot does
+  #   not read Compose files here, so its pull request must also move the Compose line by hand, in the same pull request.
+  - package-ecosystem: docker
+    directory: /deploy/kafka-connect
+    target-branch: develop
+    schedule: { interval: weekly, day: monday }
+    ignore:
+      - dependency-name: "*strimzi/kafka*"
+      - dependency-name: "*debezium/connect*"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+
   # The uses: lines of every workflow in .github/workflows. Images started with docker run inside a step are not seen.
   - package-ecosystem: github-actions
     directory: /

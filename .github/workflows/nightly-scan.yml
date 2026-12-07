@@ -47,6 +47,8 @@ jobs:
           # POC 4: the two event consumers' images, scanned every night like the first two.
           - { image: eai-usage-service,    context: 03-java-usage-service }
           - { image: eai-notification-service, context: 04-python-notification-service }
+          # POC 5, Stage 8: the Kafka Connect image, with its own ignore file (ci.yml's image-scan says why).
+          - { image: eai-kafka-connect,    context: deploy/kafka-connect, ignore: deploy/kafka-connect/.trivyignore }
     steps:
       - uses: actions/checkout@v7
       # --pull: fetch the base image's tag afresh, so a base image rebuilt by its maintainers is what gets scanned.
@@ -56,5 +58,5 @@ jobs:
           image-ref: ${{ matrix.image }}:nightly
           severity: CRITICAL,HIGH
           ignore-unfixed: true
-          trivyignores: .trivyignore
+          trivyignores: ${{ matrix.ignore || '.trivyignore' }}
           exit-code: 1

@@ -16,8 +16,9 @@ own, without the request waiting for them:
 - `notification-service` turns voltage excursions and threshold crossings into notices for a grid zone's duty desk or
   for customer care.
 
-It is a proof of concept, run locally with Docker Compose. Nothing is deployed from this repository. Section 11 says
-what a production system would change.
+It is a proof of concept. It runs locally in two ways: with Docker Compose, the quick way while writing code, and on a
+Kubernetes cluster (kind) on the same machine, packaged as one Helm chart, which is how it is deployed (section 11).
+Nothing is deployed to a cloud from this repository. Section 12 says what a production system would change.
 
 ## 2. The system and its surroundings (C4 level 1: context)
 
@@ -363,7 +364,7 @@ erDiagram
 | Gateway to Python | The shared token `X-EAI-TOKEN`, compared in constant time | The Python service |
 | Each service to PostgreSQL | Its own user and password, from the environment; `CONNECT` on its own database only | PostgreSQL |
 | Debezium to PostgreSQL | A user of its own with replication rights and `SELECT` on the two outbox tables only | PostgreSQL |
-| Services and Kafka Connect to Kafka | None: a local broker without authentication | Nobody (section 11) |
+| Services and Kafka Connect to Kafka | None: a local broker without authentication | Nobody (section 12) |
 
 - **Secrets** come from `.env`, which Git ignores. Two scanners check the whole history on every pull request.
 - **Errors reveal nothing.** Every REST error is an RFC 9457 problem-details body with a fixed sentence: no exception
@@ -420,7 +421,8 @@ flowchart LR
   Dependabot["Dependabot, weekly"] -->|"pull request"| Develop
 ```
 
-Both merges need the same thirteen required checks:
+Both merges need the same sixteen required checks. The list is kept as code in `scripts/set-required-checks.ps1`,
+which makes both branches' rulesets match it:
 
 | Check | Fails when |
 |---|---|
@@ -432,22 +434,145 @@ Both merges need the same thirteen required checks:
 | `python-build-test` | ruff or mypy reports anything, a test fails, or coverage falls below 92% |
 | `usage-build-test` | A `usage-service` test fails (with real Kafka and PostgreSQL in throwaway containers), or coverage falls below 90% |
 | `notification-build-test` | ruff or mypy reports anything, a test fails (with real Kafka and PostgreSQL), or coverage falls below 90% |
-| `image-scan` (four images) | A CRITICAL or HIGH vulnerability with a fix is in a built image |
-| `e2e` | The whole stack fails to start, an end-to-end test fails, Schemathesis reports a case that breaks a contract, or the event flow has not drained within 120 seconds |
+| `image-scan` (five images) | A CRITICAL or HIGH vulnerability with a fix is in a built image: the four services and the Kafka Connect image, which has an ignore file of its own ([ADR-020](adr/ADR-020-kafka-on-strimzi.md)) |
+| `e2e` | The whole Compose stack fails to start, an end-to-end test fails, Schemathesis reports a case that breaks a contract, or the event flow has not drained within 120 seconds |
+| `chart-check` | The Helm chart does not lint or render, an alert rule is invalid or fails its unit tests, or a file copied into the chart differs from its original |
+| `k8s-kind` | The chart does not install into an empty kind cluster, the health check finds anything unhealthy, an end-to-end test fails, the event flow does not drain, or an upgrade with nothing changed replaces a service pod |
 
 On 1 December 2026 the suites held 119 gateway tests, 150 `python-validator` tests, 25 `usage-service` tests, 41
 `notification-service` tests and 53 end-to-end tests. Five of the end-to-end tests follow a batch from the gateway
 through both connectors to the notices, and one stops a consumer to watch its lag build up and drain. The nightly scan
-rebuilds and scans all four images from `main`.
+rebuilds and scans all five images from `main`.
 
-## 11. What production would change
+## 11. Running on Kubernetes
+
+The same images also run on a Kubernetes cluster, packaged as one Helm chart. Compose remains the quick way to run the
+stack while writing code; the chart is how it is deployed. Locally the cluster is **kind** (Kubernetes in Docker): each
+of its machines, called nodes, is a container on the same Docker engine. CI builds the same cluster on every pull
+request. The decisions are [ADR-019](adr/ADR-019-kubernetes-packaging-and-portability.md) (packaging and
+portability), [ADR-020](adr/ADR-020-kafka-on-strimzi.md) (Kafka on Strimzi) and
+[ADR-021](adr/ADR-021-configuration-secrets-and-entry.md) (configuration, secrets and entry).
+
+```mermaid
+flowchart TB
+  Laptop["Laptop: scripts, tests, browser<br/>127.0.0.1, the same ports as Compose"]
+  Registry[("Registry container<br/>localhost:5001<br/>the five images, tagged by commit")]
+  subgraph Cluster["kind cluster: 1 control plane + 2 worker nodes, Kubernetes 1.36"]
+    subgraph NsStrimzi["namespace strimzi"]
+      Strimzi["Strimzi operator<br/>runs Kafka from resources"]
+    end
+    subgraph NsEai["namespace eai: Helm release eai"]
+      Rest["java-gateway, python-validator<br/>Deployments"]
+      Data["PostgreSQL StatefulSet, Keycloak<br/>schema registry"]
+      Kafka["Kafka (one node pool), six KafkaTopics<br/>Kafka Connect, two KafkaConnectors"]
+      Consumers["usage-service, notification-service<br/>Deployments"]
+      Jobs["Hook Jobs: databases, migrations, schemas<br/>CronJob: outbox clean-up"]
+    end
+    subgraph NsMon["namespace monitoring"]
+      Prom["Prometheus, Grafana,<br/>Prometheus Operator"]
+    end
+  end
+  Laptop -->|"kubectl port-forward"| NsEai
+  Laptop -->|"kubectl port-forward"| Prom
+  Registry -->|"images pulled by the nodes"| NsEai
+  Strimzi -->|"creates and looks after"| Kafka
+  Prom -->|"scrapes metrics, evaluates two alerts"| NsEai
+```
+
+### What each Compose service became
+
+| Under Compose | On Kubernetes |
+|---|---|
+| `java-gateway`, `python-validator`, `usage-service`, `notification-service`, Keycloak, the registry | A Deployment and a Service each, with startup, readiness and liveness probes, memory requests and limits, and a CPU request. `python-validator` runs two copies, spread over the two workers |
+| PostgreSQL with a named volume | A StatefulSet with its own 2 GiB disk, claimed from the cluster's StorageClass, and a headless Service |
+| `kafka` | Strimzi's `Kafka` and `KafkaNodePool` resources: one pod that is both controller and broker, with its own disk |
+| The topic script | Six `KafkaTopic` resources |
+| `kafka-connect` and the connector script | `KafkaConnect` with this repository's Connect image, and two `KafkaConnector` resources |
+| The nine one-shot jobs | Helm hook Jobs, run after an install and before every upgrade, in a set order; services that need their work wait in an init container |
+| The outbox clean-up, run by hand | A CronJob, every night at 03:13 |
+| `.env` | The Secret `eai-secrets`, made from the same file before each deploy |
+| Kafbat UI and the registry's web page | Not deployed (memory); the lag report and the REST APIs answer the same questions |
+
+The Kubernetes Services carry the Compose service names, so every connection setting has the same value in both.
+
+### The chart
+
+`deploy/helm/eai` holds every resource of the application as a template, with its defaults in `values.yaml` and what
+is particular to kind in `values-kind.yaml` (the registry, the StorageClass, monitoring on). A deploy passes one more
+value, the image tag: the commit's short SHA. Each install or upgrade is a numbered revision that `helm rollback` can
+return to.
+
+- **Only what changed restarts.** Each pod template carries checksums of the configuration and the Secret it reads,
+  so an upgrade replaces exactly the pods whose image, settings or passwords changed.
+- **Kafka is never deleted by Helm.** Kafka, its node pool and its topics are marked `keep`.
+- **The operators are separate.** Strimzi and the monitoring stack are installed once per cluster, as releases of
+  their own, at pinned versions.
+
+### Configuration, secrets and entry
+
+Settings come from the ConfigMap `eai-config`, passwords from `eai-secrets` (never part of the chart), the Keycloak
+realm and the hook Jobs' SQL from ConfigMaps of their own. Inside the cluster every Service is reachable only from
+other pods. The laptop reaches them through `scripts/k8s-forward.ps1`, which opens port-forwards on `127.0.0.1` with
+the same ports as the Compose stack, plus Prometheus (9090) and Grafana (3000). Kafka has a second listener that
+advertises `127.0.0.1:9092`, so tools on the laptop reach the broker as they do under Compose.
+
+### Watching it
+
+The kube-prometheus-stack chart runs Prometheus, Grafana, the Prometheus Operator and kube-state-metrics, trimmed for
+a laptop: no Alertmanager, no node exporter, none of the chart's standard alerts. The application's chart adds:
+
+| Added by the chart | What it does |
+|---|---|
+| Kafka Exporter (switched on in the `Kafka` resource) | Publishes every consumer group's lag and every partition's offset as metrics, so lag and dead letters (section 9) are watched all the time, not only at the end of a CI run |
+| A PodMonitor | Tells Prometheus to scrape the broker, Kafka Connect (each connector's state) and the exporter. Pods' memory, restarts and readiness come from the stack's kube-state-metrics and the nodes; the services' own application metrics are not scraped |
+| A Grafana dashboard | Lag per consumer group, dead letters per topic, connector state |
+| Alert `ConsumerLagHigh` | A consumer group more than 10 events behind for more than a minute |
+| Alert `DeadLettersArrived` | Any `.DLT` topic received a message in the last 10 minutes |
+
+Both alerts carry a `runbook_url`, pointing at their section of [`runbooks/k8s-triage.md`](runbooks/k8s-triage.md).
+The alert rules are unit-tested with `promtool` in CI. Firing alerts show on Prometheus' Alerts page; nothing is sent.
+
+### When it breaks
+
+[`runbooks/k8s-triage.md`](runbooks/k8s-triage.md) is the triage routine (get, describe, logs, events, then the
+graphs), arranged by symptom. Every entry was produced on purpose with `scripts/k8s-drill.ps1`, which breaks one thing
+at a time and repairs it: a request no node can hold, an image tag that does not exist, a missing Secret key, a crash
+on start, a dependency gone so that readiness fails, a failed Helm upgrade rolled back, a container over its memory
+limit, a poison event, and the broker's pod deleted. `-Blind` breaks one of them at random. `-Check` reports whether
+every workload, Job, Kafka resource and connector is healthy and every replica count matches the chart; CI uses the
+same check as its deploy gate.
+
+### In CI
+
+Two jobs prove the chart on every pull request, and both are required (section 10):
+- `chart-check` (seconds, no cluster): lint, render with the monitoring kinds, `promtool check` and `promtool test` on
+  the alert rules, and a check that the chart's copies of ten repository files equal their originals;
+- `k8s-kind` (about 7 minutes): a kind cluster on GitHub's standard runner (4 vCPUs, 16 GB), Strimzi, the five images
+  built and pushed to a registry on the runner (nothing is published), the chart installed into the empty cluster,
+  the health check, 48 end-to-end tests through port-forwards, the event pipeline drained to lag 0, and an upgrade
+  with nothing changed that must replace no service pod. It used about 5 GB of the runner's memory.
+
+### On a 16 GB laptop
+
+| Part | About |
+|---|---|
+| Windows by itself | 5.7 GB |
+| The cluster's three nodes and the registry, everything running | 5.1 to 5.7 GiB |
+| Linux's file cache inside Docker Desktop's virtual machine, on top | 1 to 2 GB |
+| VS Code with its language extensions | 1.5 to 2 GB |
+
+So the cluster does not fit beside an editor with its extensions. It runs only for the work that needs it, with Docker
+Desktop's virtual machine limited to 8 GB in `.wslconfig`, and is stopped afterwards (the README says how). The
+Compose stack and the cluster are never run together.
+
+## 12. What production would change
 
 | Area | Here | Production alternative |
 |---|---|---|
-| Running the containers | Docker Compose on one machine | Kubernetes, Azure Container Apps or Amazon ECS, several copies of each service |
+| Running the containers | Docker Compose, or a three-node kind cluster, on one machine | A managed Kubernetes cluster (Amazon EKS, Azure AKS, Google GKE) over several machines and zones, or Azure Container Apps or Amazon ECS; several copies of each service, with disruption budgets |
 | Kafka | One broker, one copy of each partition, no authentication | Three or more brokers, replication factor 3, TLS and SASL or mutual TLS, access rules per topic and group; or a managed service (Amazon MSK, Confluent Cloud, Azure Event Hubs' Kafka endpoint) |
-| Kafka Connect | One worker, connectors registered by a one-shot job | A Connect cluster on Strimzi with `KafkaConnector` resources, Amazon MSK Connect or managed connectors |
-| Consumer lag | A report at the end of each CI run | A lag exporter, Prometheus and Grafana, alerts on lag trends, on any dead letter, and on an expected group with no members; lag also measured in time |
+| Kafka Connect | One worker; connectors registered by a one-shot job (Compose) or as `KafkaConnector` resources (Kubernetes) | Several Connect workers on Strimzi, Amazon MSK Connect or managed connectors |
+| Consumer lag | A report at the end of each CI run; on Kubernetes, Kafka Exporter, Prometheus, a Grafana dashboard and two alerts, seen on Prometheus' page | Alertmanager routing alerts to the on-call channel; alerts on lag trends and on an expected group with no members; lag also measured in time |
 | Tracing an event | `caused_by_event_id`, followed through the databases | Correlation and causation IDs in message headers, with OpenTelemetry tracing across producers, relays and consumers |
 | Event schemas | JSON, checked in CI and tests | Often Avro or Protobuf with schema-aware serializers, checked as each event is written |
 | PostgreSQL | One container and a volume, three services' databases on it | A managed service per service (Azure Database for PostgreSQL, Amazon RDS), with backups and failover; replication-slot lag monitored |
@@ -458,10 +583,11 @@ rebuilds and scans all four images from `main`.
 | Exact quantities | `Float` for readings, `numeric` for totals | `numeric(12,3)` for every energy value that is billed |
 | Clean-up | Idempotency keys and processed-event IDs kept for ever; outbox rows deleted by a script run by hand | Scheduled deletes or partitions, with an alert if the job stops |
 | Notices | Recorded, not sent | A notification platform (an e-mail or SMS provider, a push service), with delivery receipts |
-| Observability | Logs in the console; optional Azure tracing, off by default | OpenTelemetry to a shared backend, with dashboards and alerts |
-| Secrets | `.env` | Azure Key Vault, AWS Secrets Manager or HashiCorp Vault |
+| Observability | Logs in the console or `kubectl logs`; Prometheus kept for two days, in the pod; optional Azure tracing, off by default | OpenTelemetry to a shared backend, logs shipped to a store (Loki, OpenSearch, CloudWatch), Prometheus with durable storage and the standard Kubernetes alerts |
+| Secrets | `.env`; on Kubernetes, a Secret made from it by a script | Azure Key Vault, AWS Secrets Manager or HashiCorp Vault, copied into the cluster by External Secrets Operator; access rules and etcd encryption |
+| Deploying | `helm upgrade` from the laptop; CI installs into a throwaway cluster | GitOps (Argo CD, Flux) applying the chart from Git; images built once, signed and promoted between environments |
 
-## 12. Decisions
+## 13. Decisions
 
 | ADR | Decision |
 |---|---|
@@ -474,5 +600,8 @@ rebuilds and scans all four images from `main`.
 | [016](adr/ADR-016-event-contracts.md) | Event contracts in AsyncAPI and JSON Schema, registered with a backward rule, checked in CI and tests |
 | [017](adr/ADR-017-usage-service-consumer-and-producer.md) | `usage-service` keeps daily totals idempotently and publishes through its own outbox |
 | [018](adr/ADR-018-notification-service-and-failure-of-one-party.md) | `notification-service` is a further party; a failing party retries, dead-letters and replays on its own |
+| [019](adr/ADR-019-kubernetes-packaging-and-portability.md) | One Helm chart with a values file per cluster, proved on kind locally and in CI |
+| [020](adr/ADR-020-kafka-on-strimzi.md) | On Kubernetes, Strimzi runs Kafka, Connect, the topics and the connectors; the Connect image is built and scanned like the services' |
+| [021](adr/ADR-021-configuration-secrets-and-entry.md) | On Kubernetes, one ConfigMap, one Secret made from `.env` outside the chart, and port-forwards from the laptop |
 
 The full list, including the repository's history, is in [`adr/README.md`](adr/README.md).
