@@ -136,3 +136,12 @@ monitoring:
   lagAlert:
     threshold: 10
     for: 1m
+  # Stage 7: DeadLettersArrived fires when any *.DLT topic received a message within "window", for longer than "for".
+  # The window keeps the alert firing for about ten minutes after one dead letter, long enough to be seen; then it
+  # resolves by itself (the message stays on the topic for its 14 days of retention).
+  deadLetterAlert:
+    window: 10m
+    for: 1m
+  # Stage 7: where each alert's runbook_url points. The templates add the section's anchor (#consumerlaghigh, ...).
+  # main, not develop: a link in an alert must still work after the branch it was written on is gone.
+  runbookUrl: https://github.com/nikmar0808/eai-backend-poc/blob/main/docs/runbooks/k8s-triage.md

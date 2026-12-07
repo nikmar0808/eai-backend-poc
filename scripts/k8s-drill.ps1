@@ -46,7 +46,10 @@ $chart = Join-Path $repo 'deploy\helm\eai'
 $envFile = Join-Path $repo '.env'
 $kc = @('--context', $Context, '-n', $Namespace)
 $hc = @('--kube-context', $Context, '-n', $Namespace)       # Helm names the context flag differently from kubectl
-$blindFile = Join-Path $env:TEMP "eai-drill-blind-$Namespace.txt"   # which drill -Blind chose (read by -Reveal, -Fix)
+# The user's temporary folder. [System.IO.Path]::GetTempPath() is %TEMP% on Windows and /tmp on Linux, where CI runs
+# -Check under PowerShell 7 (Stage 7); $env:TEMP does not exist on Linux, and Join-Path would fail on it.
+$temp = [System.IO.Path]::GetTempPath()
+$blindFile = Join-Path $temp "eai-drill-blind-$Namespace.txt"   # which drill -Blind chose (read by -Reveal, -Fix)
 $badTag = 'does-not-exist'         # an image tag no build ever writes
 # The drills -Blind may choose: those whose cause is not obvious from the command that started them. "helm" (the
 # learner watches Helm fail) and "broker" (a deleted pod is plain to see) are always run knowingly.
@@ -78,7 +81,7 @@ function WaitTerminated([string]$app) {
 # A JSON Patch (RFC 6902: a list of operations on a JSON document) applied from a file. Windows PowerShell 5.1 drops
 # the double quotes of a JSON string passed on a native program's command line, so the patch goes through a file.
 function PatchFromFile([string]$kind, [string]$name, [string]$json) {
-    $file = Join-Path $env:TEMP "eai-drill-patch.json"
+    $file = Join-Path $temp "eai-drill-patch.json"
     Set-Content -Path $file -Value $json -Encoding ASCII
     K patch $kind $name --type=json --patch-file $file
     Remove-Item $file -ErrorAction SilentlyContinue
@@ -88,8 +91,9 @@ function PatchFromFile([string]$kind, [string]$name, [string]$json) {
 function Invoke-Break([string]$drill) {
     switch ($drill) {
         'pending' {
-            # More memory than any node offers. On kind each node reports the whole Docker VM (about 9.7Gi) as its
-            # own, so 12Gi fits nowhere. The limit must be at least the request, so both are set.
+            # More memory than any node offers. On kind each node reports the whole Docker VM as its own (about
+            # 7.6Gi with .wslconfig's memory=8GB; 9.7Gi with 10GB), so 12Gi fits nowhere. The limit must be at least
+            # the request, so both are set.
             Say 'notification-service now requests 12Gi of memory'
             K set resources deployment/notification-service -c notification-service --requests=memory=12Gi --limits=memory=12Gi
         }
@@ -248,14 +252,37 @@ function Invoke-Fix([string]$drill) {
 }
 
 # ---------------------------------------------------------------------------------------------- checking
-# Healthy means: every Deployment and the StatefulSet have all their replicas ready and up to date, every pod is
-# Running and Ready (or a finished Job's pod), every Job has succeeded, and Kafka and both connectors are Ready.
+# Healthy means: every Deployment and the StatefulSet have all their replicas ready and up to date, and as many
+# replicas as the chart asks for; every pod is Running and Ready (or a finished Job's pod), every Job has succeeded,
+# and Kafka and both connectors are Ready. CI runs this same check after installing the chart (Stage 7).
 function Invoke-Check() {
     $ok = $true
     $workloads = kubectl @kc get deployments,statefulsets --no-headers -o 'custom-columns=NAME:.metadata.name,WANT:.spec.replicas,READY:.status.readyReplicas,UPDATED:.status.updatedReplicas'
     foreach ($line in $workloads) {
         $f = $line -split '\s+'
-        if ($f[1] -ne $f[2] -or $f[1] -ne $f[3]) { Write-Host "NOT OK  $($f[0]): want $($f[1]), ready $($f[2]), up to date $($f[3])" -ForegroundColor Red; $ok = $false }
+        # A workload with no pods has no readyReplicas field at all, which kubectl prints as <none>: read it as 0.
+        # (Before Stage 7 the mismatch between <none> and 0 was what caught a Deployment scaled to 0, by accident.)
+        $ready = if ($f[2] -eq '<none>') { '0' } else { $f[2] }
+        $updated = if ($f[3] -eq '<none>') { '0' } else { $f[3] }
+        if ($f[1] -ne $ready -or $f[1] -ne $updated) { Write-Host "NOT OK  $($f[0]): want $($f[1]), ready $ready, up to date $updated" -ForegroundColor Red; $ok = $false }
+    }
+    # Stage 7: the chart's own numbers. 'helm get manifest' prints the objects of the release's current revision, as
+    # rendered from the chart and its values. For each Deployment and StatefulSet in it, the replica count the chart
+    # asks for (1 when the template sets none, Kubernetes' default) is compared with the live object's. A count changed
+    # by hand (kubectl scale) or a workload deleted is reported here on purpose, with the chart's number to go back to.
+    $manifest = (helm get manifest $Release @hc 2>$null) -join "`n"
+    if ($LASTEXITCODE -ne 0 -or -not $manifest) { Write-Host "NOT OK  no Helm release $Release in namespace $Namespace" -ForegroundColor Red; $ok = $false }
+    foreach ($doc in ($manifest -split '(?m)^---\s*$')) {
+        # (?m): ^ and $ match at every line. Top-level fields start in column 1, metadata.name and spec.replicas in
+        # column 3; the deeper 'name:' lines (containers, labels) are indented further and do not match.
+        if ($doc -notmatch '(?m)^kind:\s*(Deployment|StatefulSet)\s*$') { continue }
+        $kind = $Matches[1].ToLower()
+        if ($doc -notmatch '(?m)^  name:\s*(\S+)') { continue }
+        $name = $Matches[1]
+        $want = if ($doc -match '(?m)^  replicas:\s*(\d+)') { $Matches[1] } else { '1' }
+        $live = kubectl @kc get $kind $name -o 'jsonpath={.spec.replicas}' 2>$null
+        if ($LASTEXITCODE -ne 0) { Write-Host "NOT OK  $kind $($name): in the chart but not in the cluster (deleted?)" -ForegroundColor Red; $ok = $false }
+        elseif ($live -ne $want) { Write-Host "NOT OK  $($name): the chart asks for $want replicas, the cluster has $live (scaled by hand? scripts\k8s-helm.ps1 puts the chart's number back)" -ForegroundColor Red; $ok = $false }
     }
     $pods = kubectl @kc get pods --no-headers -o 'custom-columns=NAME:.metadata.name,PHASE:.status.phase,READY:.status.containerStatuses[*].ready,DEL:.metadata.deletionTimestamp'
     foreach ($line in $pods) {
