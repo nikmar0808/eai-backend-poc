@@ -19,7 +19,8 @@ name: CI
 # rest of the suite, and ends with a pipeline report: connectors, consumer lag (must drain to 0), dead letters.
 # Added in POC 5, Stage 7: chart-check (the Helm chart and its alert rules, no cluster) and k8s-kind (a throwaway kind
 # cluster on the runner: the chart installed from nothing, the health check, the e2e suite, an unchanged upgrade).
-# Neither is a required check yet: they run beside the Compose e2e job until they have proved stable (Stage 8 decides).
+# Added in POC 5, Stage 8: the Kafka Connect image in image-scan, with its own ignore file. chart-check, k8s-kind and the
+# Connect image scan became required checks on develop and main (scripts/set-required-checks.ps1 holds the list).
 
 
 on:
@@ -286,6 +287,10 @@ jobs:
           - { image: eai-python-validator, context: 02-python-transformation-api }
           - { image: eai-usage-service,    context: 03-java-usage-service }
           - { image: eai-notification-service, context: 04-python-notification-service }
+          # POC 5, Stage 8: the fifth image, Kafka Connect with Debezium (deploy/kafka-connect), built until now only
+          # inside k8s-kind and never scanned. Its findings come from Strimzi's base image, so it has an ignore file of
+          # its own: an ID accepted there must not hide the same ID in the four service images (deploy/kafka-connect/.trivyignore).
+          - { image: eai-kafka-connect,    context: deploy/kafka-connect, ignore: deploy/kafka-connect/.trivyignore }
     steps:
       - uses: actions/checkout@v7
       - run: docker build -t ${{ matrix.image }}:pr ./${{ matrix.context }}
@@ -294,7 +299,7 @@ jobs:
           image-ref: ${{ matrix.image }}:pr
           severity: CRITICAL,HIGH
           ignore-unfixed: true
-          trivyignores: .trivyignore
+          trivyignores: ${{ matrix.ignore || '.trivyignore' }}   # the entry's own ignore file if it names one, else the shared one
           exit-code: 1
   # Starts the real stack and tests across the service boundaries. The stack is built from the pull request's own
   # code, so a change that breaks a contract between services fails here and nowhere earlier. The .env values are

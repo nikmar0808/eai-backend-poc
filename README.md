@@ -1,10 +1,12 @@
-# Backend modernisation, tests and event streaming: Java, Spring Boot, Python, FastAPI, PostgreSQL, Kafka, Debezium, Docker, GitHub Actions
+# Backend modernisation, tests, event streaming and Kubernetes: Java, Spring Boot, Python, FastAPI, PostgreSQL, Kafka, Debezium, Kubernetes, Helm, Docker, GitHub Actions
 
-> **Status: finished proof of concept, not production software.** The author used it to bring a long enterprise-integration background up to date with current practice. It starts from a working smart-meter ingestion backend and adds contract-first APIs, a layered test suite, API security, CI quality gates, a managed data layer and event streaming with Kafka. It was built on free-tier tools, with AI assistance, and every step was run and checked by the author. Limitations are stated openly below.
+> **Status: finished proof of concept, not production software.** The author used it to bring a long enterprise-integration background up to date with current practice. It starts from a working smart-meter ingestion backend and adds contract-first APIs, a layered test suite, API security, CI quality gates, a managed data layer, event streaming with Kafka, and deployment on Kubernetes with Helm, Strimzi and Prometheus. It was built on free-tier tools, with AI assistance, and every step was run and checked by the author. Limitations are stated openly below.
 
 The backend receives smart-meter readings through a Java Spring Boot gateway, validates and stores them through a Python FastAPI service, and keeps them in PostgreSQL. Keycloak issues the tokens that callers present to the gateway.
 
 Every batch that stored something is announced as an event, through a transactional outbox that Debezium publishes to Kafka. A Java service keeps daily totals per meter and announces threshold crossings as events of its own; a Python service turns voltage excursions and threshold crossings into notices.
+
+The whole backend runs with Docker Compose, or on a Kubernetes cluster (kind) from one Helm chart: Kafka, Kafka Connect and the topics run by the Strimzi operator, Prometheus and Grafana watching consumer lag and dead letters, a triage runbook with failure drills, and CI installing the chart into a throwaway cluster on every pull request.
 
 ```mermaid
 flowchart LR
@@ -31,7 +33,7 @@ flowchart LR
     Notify --> DB
 ```
 
-The design is explained in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), and the event design in its section 6.
+The design is explained in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): the event design in its section 6, Kubernetes in section 11.
 
 | Service | Folder | Role |
 |---|---|---|
@@ -39,7 +41,7 @@ The design is explained in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), and t
 | `python-validator` | `02-python-transformation-api` | FastAPI service: validates and stores readings, remembers idempotency keys, serves the read route, and writes `ReadingsStored` and `VoltageExcursionDetected` to its outbox in the same transaction |
 | `usage-service` | `03-java-usage-service` | Spring Boot 4 consumer with Spring for Apache Kafka: daily totals per meter in its own database, applied once per event; publishes `UsageThresholdExceeded` through its own outbox |
 | `notification-service` | `04-python-notification-service` | Python consumer with `confluent-kafka`: one notice per voltage or usage alert in its own database; retries, dead-letter topics and replay |
-| `kafka`, `kafka-connect` | images `apache/kafka`, `quay.io/debezium/connect` | One Kafka broker (KRaft); two Debezium connectors, one per outbox, routing each event to its topic |
+| `kafka`, `kafka-connect` | images `apache/kafka`, `quay.io/debezium/connect`; on Kubernetes Strimzi's Kafka and this repository's Connect image (`deploy/kafka-connect`) | One Kafka broker (KRaft); two Debezium connectors, one per outbox, routing each event to its topic |
 | `schema-registry` | image `apicurio/apicurio-registry` | The event schemas, with a backward-compatibility rule |
 | `kafka-ui` | image `ghcr.io/kafbat/kafka-ui` | Kafbat UI, a web page for browsing topics, messages and consumer groups |
 | Keycloak | image `quay.io/keycloak/keycloak` | Local identity provider, with a realm imported from `keycloak/eai-realm.json` |
@@ -53,7 +55,7 @@ One-shot jobs create the databases, users and topics, apply migrations, register
 |---|---|
 | [`enterprise-integration-azure`](https://github.com/nikmar0808/enterprise-integration-azure) | Multi-environment CI and release management: one immutable image promoted through Development, UAT and Production on virtual machines |
 | [`eai-azure-poc`](https://github.com/nikmar0808/eai-azure-poc) | The same application on Azure Container Apps, with a Node and a React frontend, a gated delivery pipeline, and the vulnerability and secret remediation exercise |
-| `eai-backend-poc` (this one) | The backend's testing, contract-first APIs, API security, CI quality gates, data layer and event streaming |
+| `eai-backend-poc` (this one) | The backend's testing, contract-first APIs, API security, CI quality gates, data layer, event streaming, and its deployment on Kubernetes |
 | [`db-lab`](https://github.com/nikmar0808/db-lab) | PostgreSQL and MongoDB from Java and Python, on made-up utility data: the learning behind this repository's data layer |
 
 This repository was created from `eai-azure-poc` at tag `v1.0.0` with a fresh history; [`docs/ORIGIN.md`](docs/ORIGIN.md) records exactly what was carried across and what was left behind.
@@ -106,6 +108,36 @@ docker compose down -v
 
 `.env` is ignored by Git.
 
+## Running on Kubernetes (kind)
+
+The same backend also runs on a local Kubernetes cluster, installed from one Helm chart (`deploy/helm/eai`). The design is in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), section 11.
+
+Requires Docker Desktop with about 8 GB of memory for its Linux virtual machine (`memory=8GB` in `%USERPROFILE%\.wslconfig`), and kind, kubectl and Helm (`winget install Kubernetes.kind Kubernetes.kubectl Helm.Helm`). Stop the Compose stack first: the two use the same ports, and both together do not fit in 16 GB. `.env` is the same file the Compose stack uses.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\kind-up.ps1          # the cluster (1 control plane, 2 workers) and a registry on 127.0.0.1:5001
+powershell -ExecutionPolicy Bypass -File scripts\k8s-strimzi.ps1      # the Strimzi operator, which runs Kafka
+powershell -ExecutionPolicy Bypass -File scripts\k8s-monitoring.ps1   # optional: Prometheus and Grafana
+powershell -ExecutionPolicy Bypass -File scripts\k8s-images.ps1       # builds the five images, tagged with the commit, and pushes them
+powershell -ExecutionPolicy Bypass -File scripts\k8s-helm.ps1         # the Secret from .env, then helm install (or upgrade) of the release eai
+powershell -ExecutionPolicy Bypass -File scripts\k8s-forward.ps1      # port-forwards on 127.0.0.1, the same ports as Compose
+powershell -ExecutionPolicy Bypass -File scripts\k8s-drill.ps1 -Check # "OK  everything in namespace eai is healthy"
+```
+
+The first run takes a while: it builds the five images and downloads Kafka's, Keycloak's and the monitoring stack's. Then the requests of the Compose quickstart above work unchanged, and so do the end-to-end tests except the resilience ones, which stop Compose services: `python -m pytest e2e -m "not resilience"`. With the monitoring stack, Prometheus is on http://127.0.0.1:9090 (its Alerts page shows `ConsumerLagHigh` and `DeadLettersArrived`) and Grafana on http://127.0.0.1:3000.
+
+`scripts\k8s-drill.ps1` breaks one thing on purpose and repairs it; [`docs/runbooks/k8s-triage.md`](docs/runbooks/k8s-triage.md) is the triage routine for each failure.
+
+Stopping and starting the cluster keeps its data:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\k8s-forward.ps1 -Stop
+docker stop eai-worker eai-worker2 eai-control-plane eai-registry
+# later: docker start eai-registry eai-control-plane eai-worker eai-worker2, then k8s-drill.ps1 -Check until it says OK
+```
+
+`scripts\kind-down.ps1` deletes the cluster (`-All` also the registry and its images).
+
 ## Database changes
 
 Each service owns its own database and its own tables. Alembic owns `python-validator`'s tables ([ADR-006](docs/adr/ADR-006-alembic-owns-the-schema.md)) and `notification-service`'s; Flyway owns `usage-service`'s. One-shot Compose jobs apply the migrations before each service starts. A reading is stored once per meter per moment, and a repeat is ignored and counted; a client that retries sends an
@@ -127,26 +159,29 @@ Each service owns its own database and its own tables. Alembic owns `python-vali
 
 ## Delivery pipeline
 
-Three workflows in [`.github/workflows/`](.github/workflows/). Nothing is deployed from this repository.
+Three workflows in [`.github/workflows/`](.github/workflows/). Nothing is deployed to a cloud from this repository.
 
 ```mermaid
 flowchart LR
     S["secret scan<br/>dependency scan"] --> BT["build and test, four services<br/>Java: tests, JaCoCo gate<br/>Python: ruff, mypy, tests, coverage gate<br/>consumers: real Kafka and PostgreSQL"]
-    BT --> IS["image scan x4<br/>pull requests only<br/>nothing pushed"]
+    BT --> IS["image scan x5<br/>four services and Kafka Connect<br/>pull requests only, nothing pushed"]
     BT --> E2E["e2e: the whole stack<br/>cross-service and event-chain tests<br/>Schemathesis on both REST contracts<br/>event pipeline report"]
+    BT --> KK["k8s-kind: a throwaway kind cluster<br/>the chart installed from nothing<br/>health check, e2e, unchanged upgrade"]
+    CC["chart check<br/>helm lint and render<br/>alert rules unit-tested"] --> KK
     CL["contract lint<br/>Spectral, AsyncAPI, example events"]
     CB["contract breaking change<br/>oasdiff, Apicurio Registry, pull requests"]
 ```
 
 | Workflow | Runs | What it does |
 |---|---|---|
-| `ci.yml` | every pull request; pushes to `develop` and `feature/**` | the gates in the diagram except the breaking-change check; every job is a required check on `develop` and `main` |
+| `ci.yml` | every pull request; pushes to `develop` and `feature/**` | the gates in the diagram except the breaking-change check; every job is a required check on `develop` and `main`, sixteen in all, set by [`scripts/set-required-checks.ps1`](scripts/set-required-checks.ps1) |
 | `contract-check.yml` | every pull request, and when its labels change | compares the REST contracts and the event schemas with the target branch's versions; a breaking change needs the label `breaking-change-approved` ([`docs/api/README.md`](docs/api/README.md)) |
-| `nightly-scan.yml` | every night at 02:13 IST, and by hand | Trivy over the dependency files and all four images, rebuilt from `main` ([ADR-012](docs/adr/ADR-012-base-image-policy.md)) |
+| `nightly-scan.yml` | every night at 02:13 IST, and by hand | Trivy over the dependency files and all five images, rebuilt from `main` ([ADR-012](docs/adr/ADR-012-base-image-policy.md)) |
 
 - Secret scanning combines TruffleHog (verified and unknown findings) and Gitleaks over the full history, with a project-specific rule held in a repository secret.
-- Trivy scans the dependency files and each image. The build fails on CRITICAL and HIGH findings that have a fix. Findings without a fix are ignored as not actionable, and an accepted fixable finding is recorded in [`.trivyignore`](.trivyignore) with an expiry date.
+- Trivy scans the dependency files and each image. The build fails on CRITICAL and HIGH findings that have a fix. Findings without a fix are ignored as not actionable, and an accepted fixable finding is recorded in [`.trivyignore`](.trivyignore) with an expiry date. The Kafka Connect image, built on Strimzi's Kafka image, has an ignore file of its own for findings in Kafka's own libraries, so that they cannot hide the same findings in a service image ([ADR-020](docs/adr/ADR-020-kafka-on-strimzi.md)).
 - The `e2e` job starts all twenty services, runs 53 end-to-end tests (five of them follow a batch from the gateway through both connectors to the notices), and fails if the event flow has not drained within 120 seconds afterwards. The pipeline report appears on the run's summary page.
+- The `chart-check` job lints and renders the Helm chart and unit-tests its Prometheus alert rules with `promtool`. The `k8s-kind` job builds a kind cluster on the runner, installs the chart into it from nothing, gates on the same health check the laptop uses, runs the end-to-end suite against it and checks that an upgrade with nothing changed replaces no pod. It takes about 7 minutes ([ADR-019](docs/adr/ADR-019-kubernetes-packaging-and-portability.md)).
 - Every change reaches `develop` through a pull request, and `develop` reaches `main` with a merge commit.
 - Dependabot proposes dependency, base-image and action updates every week as pull requests into `develop`, which pass the same gates.
 
@@ -161,7 +196,12 @@ The scan gates were first built and proved in `eai-azure-poc`, where the finding
 | PostgreSQL runs as a local container with a named volume, holding every service's database | A production system uses a managed database per service, with backups |
 | One Kafka broker, one copy of each partition, no authentication or encryption | Production runs three or more brokers with replication, TLS and access rules, or a managed Kafka service |
 | Event schemas are checked in CI and in tests, not as each event is published | A schema-aware serializer (usually with Avro or Protobuf) checks every event at run time |
-| Consumer lag is reported at the end of each CI run, not watched all the time | Production runs a lag exporter with dashboards and alerts |
+| Consumer lag is reported at the end of each CI run; only the Kubernetes cluster watches it all the time, and its alerts are shown, not sent | Production routes alerts through Alertmanager to an on-call channel |
+| The Kubernetes cluster is kind on one laptop: three nodes that are containers on one machine, one Kafka broker, Prometheus data kept for two days in its pod | Production runs a managed cluster (EKS, AKS, GKE) over several machines and zones, with durable monitoring storage |
+| On Kubernetes, passwords are in a Secret made from `.env`, which is encoded, not encrypted | Production copies them from a vault (External Secrets Operator), with access rules and etcd encryption |
+| The cluster is reached only by port-forwards from the laptop | Production puts a Gateway API implementation or a cloud load balancer in front, with TLS |
+| On a 16 GB laptop the cluster (about 5.5 GB) does not fit beside an editor with its extensions | It is started only for the work that needs it; CI runs it on every pull request |
+| Seventeen findings in Kafka 4.3.1's own libraries, inside Strimzi's image, are accepted until 31 January 2027 | They clear with a Strimzi upgrade, a planned piece of work |
 | Notices are recorded, not sent | A notification platform would deliver them |
 | kWh and voltage are stored as floating-point numbers, and the migration takes a short outage | An exact `numeric` type would need its own migration and API review; expand and contract avoids the outage on a large table (ADR-006) |
 | Idempotency keys and processed-event IDs are kept for ever | Production deletes them on a schedule, after the longest time a repeat may arrive |
@@ -187,10 +227,17 @@ The scan gates were first built and proved in `eai-azure-poc`, where the finding
 - [x] A consumer that is also a producer (Spring for Apache Kafka, own outbox, second connector), tested with real Kafka
 - [x] A second consumer in Python (`confluent-kafka`), dead-letter topics, replay, the failure of one party
 - [x] End-to-end tests through the whole event chain in CI, consumer lag
+- [x] Kubernetes on kind: Deployments, a StatefulSet, Jobs, probes, requests and limits, from the Compose stack
+- [x] Kafka, Kafka Connect, topics and connectors on the Strimzi operator
+- [x] One Helm chart with a values file per cluster; install, upgrade, rollback
+- [x] Prometheus, Grafana, Kafka Exporter: a lag dashboard and two alerts with runbook links
+- [x] Failure drills and a triage runbook
+- [x] The chart checked and installed into a throwaway kind cluster in CI; every CI job a required check
 
 ## Documentation
 
-- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): the design, including the event flow
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): the design, including the event flow and Kubernetes
+- [`docs/runbooks/k8s-triage.md`](docs/runbooks/k8s-triage.md): triage of the backend on Kubernetes, by symptom and by alert
 - [`docs/api/README.md`](docs/api/README.md): the API and event contracts and their rules
 - [`docs/adr/`](docs/adr/README.md): architecture decision records
 - [`docs/RETROSPECTIVE.md`](docs/RETROSPECTIVE.md): what went well and what did not

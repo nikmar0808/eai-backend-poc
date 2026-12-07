@@ -2,7 +2,8 @@
 
 What the author set out to do here, what happened, and what would be done differently. It covers this repository and
 [`db-lab`](https://github.com/nikmar0808/db-lab), from 9 October to 4 November 2026, and the event-streaming work
-in this repository from 24 November to 1 December 2026, which has a section of its own at the end.
+in this repository from 24 November to 1 December 2026 and the Kubernetes work from 1 to 7 December 2026, which have
+sections of their own at the end.
 
 ## The goal
 
@@ -75,8 +76,47 @@ the whole chain.
 - Run each end-to-end check once on a stack started from empty volumes, as CI does, before trusting a result from a
   long-lived one.
 
+## Kubernetes, 1 to 7 December 2026
+
+The same backend, unchanged in its code, was moved onto a local Kubernetes cluster beside Compose: plain manifests
+first, then one Helm chart; Kafka on the Strimzi operator; Prometheus and Grafana with a lag dashboard and two alerts;
+failure drills with a runbook; and the chart installed into a throwaway cluster in CI on every pull request.
+
+**What went well**
+
+- **Plain manifests before the chart.** Writing each Deployment, StatefulSet and Job by hand first made the chart a
+  packaging step, not a new subject; the chart then reproduced them exactly.
+- **Breaking things on purpose taught more than building them.** Nine drills, two of them blind, produced every
+  failure message the runbook now quotes. A blind round nearly missed a service scaled to zero, which shows only as an
+  absence; the health check was sharpened to compare replica counts with the chart.
+- **CI proved what the laptop never had.** The laptop's release was taken over from objects first applied with
+  kubectl; only the CI job installs into an empty cluster, and it passed on its first run.
+- **Measuring before deciding.** A probe of GitHub's runner (memory, disk, timings) settled that the whole stack fits
+  a free standard runner, so no paid runner was needed.
+
+**What did not go well**
+
+- **Memory.** The cluster takes 5.1 to 5.7 GiB, and Windows about 5.7 GB of a 16 GB laptop. With an editor and its
+  language extensions open the machine paged. The working rule became: start the cluster only for the steps that need
+  it, stop it afterwards, and keep Grafana scaled down.
+- **The documents overstated the required checks.** They said thirteen checks were required on `develop` and `main`;
+  the rulesets, edited by hand, held nine: the four checks added with the event consumers were never put into them, so
+  they could have failed without blocking a merge. The list is
+  now kept as code (`scripts/set-required-checks.ps1`) and both rulesets were made to match it.
+- **A fifth image went unscanned.** The Kafka Connect image was built and run in the cluster and in CI but appeared in
+  none of the scans. Its first scan found 42 fixable findings, all in the vendor's base image; removing unused parts
+  and updating the operating system cleared 25, and the rest are accepted with an expiry date. The same lesson as in
+  the event-streaming work: a list of images exists in several files, and a new one must be added to each.
+- **Pre-checks of CI changes on throwaway branches left runs visible in this public repository.** They now run in a
+  separate scratch repository that is deleted afterwards.
+
+**What would be done differently**
+
+- Add every new image to every scan, and every new CI job to the rulesets, in the same pull request that creates it.
+- Size the laptop's work for its memory from the first day: decide which components run together before building them.
+
 ## What remains
 
 The limitations are listed in the [README](../README.md#known-limitations). The next steps are practice at designing test
-suites without a guide, an upgrade of the gateway to Spring Boot 4, the same stack on Kubernetes with monitoring, and
-experience on real projects.
+suites without a guide, an upgrade of the gateway to Spring Boot 4, an upgrade of Strimzi
+that clears the Connect image's accepted findings, the same stack on AWS, and experience on real projects.
