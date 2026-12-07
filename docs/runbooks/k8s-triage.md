@@ -113,3 +113,23 @@ kube-state-metrics publishes the pod states. Prometheus scrapes them every 30 se
 ## 6. Practising
 
 `scripts/k8s-drill.ps1` breaks one thing on purpose (`-Break <name>`) and repairs it (`-Fix <name>`). `-Blind` breaks one thing at random without saying what. `-Reveal` shows what it broke, `-Fix blind` repairs it, and `-Check` reports whether everything in the namespace is healthy again. The list of drills is at the top of the script.
+
+## 7. Alerts
+
+Each alert in `deploy/helm/eai/templates/monitoring/rules.yaml` links here through its `runbook_url` annotation. This section gives the first steps for each one. Firing alerts show on Prometheus' **Alerts** page (`http://127.0.0.1:9090/alerts`, after `scripts\k8s-forward.ps1`). This cluster has no Alertmanager, so nothing is sent anywhere.
+
+### ConsumerLagHigh
+
+A consumer group (`usage-service` or `notification-service`) is more than 10 events behind for more than a minute.
+
+1. Is the consumer running? `kubectl -n eai get pods -l app=<group>` and `kubectl -n eai get deployment <group>`. A Deployment at `0/0` means nobody reads. Scale it back to the chart's number (`scripts\k8s-drill.ps1 -Check` names that number).
+2. If it runs, is it stuck or failing? Read its log: `kubectl -n eai logs deploy/<group> --tail=50`. Look for repeated errors on one partition and offset.
+3. Watch whether the lag drains: `sum by (consumergroup) (clamp_min(kafka_consumergroup_lag, 0))` in Prometheus' Graph tab. A burst that drains within minutes needs no action.
+
+### DeadLettersArrived
+
+At least one event reached a dead-letter topic (`<topic>.DLT`) in the last 10 minutes. Every pod can be healthy, and lag stays at 0. The alert resolves by itself about ten minutes later; the message stays on the topic.
+
+1. Read the newest dead letter and its headers: `powershell -ExecutionPolicy Bypass -File scripts\k8s-drill.ps1 -Fix poison` prints the last one on `grid-alerts.DLT`. For another topic, run the same console consumer with that topic's name.
+2. The header `exception-message` says why. Then decide, as in section 4: discard it, or fix the cause and replay.
+3. More than a few at once usually means a producer changed its event format. Check the producing service's last deploy (`helm -n eai history eai`).
