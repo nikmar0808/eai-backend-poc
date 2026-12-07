@@ -15,6 +15,9 @@
 | [016](ADR-016-event-contracts.md) | Event contracts in AsyncAPI and JSON Schema, registered with a backward rule, checked in CI and tests | Accepted |
 | [017](ADR-017-usage-service-consumer-and-producer.md) | usage-service keeps daily totals idempotently and publishes its own event through its own outbox | Accepted |
 | [018](ADR-018-notification-service-and-failure-of-one-party.md) | notification-service is a further party in Python; a party that fails retries, dead-letters and replays on its own | Accepted |
+| [019](ADR-019-kubernetes-packaging-and-portability.md) | The backend is deployed to Kubernetes as one Helm chart, with one values file per cluster, and proved on kind locally and in CI | Accepted |
+| [020](ADR-020-kafka-on-strimzi.md) | On Kubernetes, Kafka, Kafka Connect, the topics and the connectors are run by the Strimzi operator, with a Connect image built like the service images | Accepted |
+| [021](ADR-021-configuration-secrets-and-entry.md) | On Kubernetes, settings come from one ConfigMap, passwords from one Secret made from .env outside the chart, and the laptop reaches the services by port-forward | Accepted |
 
 Numbers 007, 013 and 014 are in [`db-lab`](https://github.com/nikmar0808/db-lab/tree/main/docs/adr) (where audit data lives; the lab's repository and branching; local MongoDB and Atlas). Numbers 008 and 009 belong to
 `eai-azure-poc` (edge layer, Azure delivery pipeline) and are not copied here.

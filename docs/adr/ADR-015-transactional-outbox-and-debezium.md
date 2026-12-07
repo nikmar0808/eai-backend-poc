@@ -1,6 +1,7 @@
 # ADR-015: Events leave each service through a transactional outbox, published by Debezium and routed by event kind
 
-- Status: Accepted
+- Status: Accepted. On Kubernetes, the same connectors run as Strimzi resources
+  ([ADR-020](ADR-020-kafka-on-strimzi.md)); the decision itself is unchanged.
 - Date: 1 December 2026
 
 ## Context
