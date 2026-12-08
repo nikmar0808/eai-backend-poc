@@ -8,7 +8,7 @@ psycopg==3.3.9
 psycopg-binary==3.3.9
 # Not imported by this code: FastAPI 0.165 requires it (pip show: Required-by fastapi). Pinned all the same, so the
 # image is the same on every build.
-opentelemetry-api==1.46.0
+opentelemetry-api==1.45.2
 # The read endpoint and /health.
 fastapi==0.165.1
 starlette==1.10.0
