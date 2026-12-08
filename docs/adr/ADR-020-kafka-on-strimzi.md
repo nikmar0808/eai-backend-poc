@@ -18,7 +18,7 @@ MSK, the managed alternative on AWS, is not available on the Free plan the next 
 1. **The Strimzi operator runs Kafka.** Strimzi 1.3.1, pinned, is installed by `scripts/k8s-strimzi.ps1` as its own
    Helm release in the namespace `strimzi`, watching the namespace `eai`. Only its `v1` resource versions are used.
 2. **One Kafka cluster, `eai`, in the application's chart.** One `KafkaNodePool` with one pod that is both controller
-   and broker (KRaft, no ZooKeeper), Kafka 4.3.1, a 2 GiB persistent disk, replication factor 1, topics never
+   and broker (KRaft, no ZooKeeper), Kafka 4.3.2, a 2 GiB persistent disk, replication factor 1, topics never
    created automatically. These resources keep exactly the labels they were created with, because Strimzi copies
    labels onto its pods and a changed label would restart the broker.
 3. **Topics are `KafkaTopic` resources**: the same six as under Compose (three topics and their `.DLT` topics, three
@@ -62,8 +62,9 @@ MSK, the managed alternative on AWS, is not available on the Free plan the next 
 - One broker means no copy of any partition: when its pod is replaced, events are kept (the disk stays), but nothing
   can be read or written for the minute it takes. Consumers and Connect reconnect by themselves; Connect's own health
   check may restart it once.
-- Seventeen findings in Kafka 4.3.1's own libraries are accepted until 31 January 2027. Clearing them is a Strimzi
-  upgrade: operator, resource definitions, `kafka.version` and the Dockerfile's tag, proved by CI's kind job.
+- One finding in Kafka 4.3.2's own libraries (Guava) is accepted until 31 March 2027; moving from Kafka 4.3.1 to 4.3.2
+  cleared sixteen others. Clearing it is a Kafka and Strimzi upgrade: operator, resource definitions, `kafka.version`
+  and the Dockerfile's tag, proved by CI's kind job.
 - Strimzi is cluster-wide software: on a shared cluster it belongs to the platform team, and this chart depends on
   its resource kinds being installed first.
 - Kafbat UI and the registry's web page are not deployed on the cluster, to save memory. The lag report, the console

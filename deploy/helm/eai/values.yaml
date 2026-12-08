@@ -71,7 +71,7 @@ schemaRegistry:
     limits: { memory: 512Mi }
 
 kafka:
-  version: 4.3.1            # the Kafka version Strimzi runs; the Connect image (deploy\kafka-connect\Dockerfile) must match
+  version: 4.3.2            # the Kafka version Strimzi runs; the Connect image (deploy\kafka-connect\Dockerfile) must match
   replicas: 1
   storageSize: 2Gi
   storageClass: ""          # empty: the cluster's default StorageClass (kind: standard). Set only where the default is wrong
