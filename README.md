@@ -201,11 +201,11 @@ The scan gates were first built and proved in `eai-azure-poc`, where the finding
 | On Kubernetes, passwords are in a Secret made from `.env`, which is encoded, not encrypted | Production copies them from a vault (External Secrets Operator), with access rules and etcd encryption |
 | The cluster is reached only by port-forwards from the laptop | Production puts a Gateway API implementation or a cloud load balancer in front, with TLS |
 | On a 16 GB laptop the cluster (about 5.5 GB) does not fit beside an editor with its extensions | It is started only for the work that needs it; CI runs it on every pull request |
-| Seventeen findings in Kafka 4.3.1's own libraries, inside Strimzi's image, are accepted until 31 January 2027 | They clear with a Strimzi upgrade, a planned piece of work |
+| One finding in Kafka 4.3.2's own libraries (Guava), inside Strimzi's image, is accepted until 31 March 2027 | It clears with a newer Kafka and Strimzi release |
 | Notices are recorded, not sent | A notification platform would deliver them |
 | kWh and voltage are stored as floating-point numbers, and the migration takes a short outage | An exact `numeric` type would need its own migration and API review; expand and contract avoids the outage on a large table (ADR-006) |
 | Idempotency keys and processed-event IDs are kept for ever | Production deletes them on a schedule, after the longest time a repeat may arrive |
-| The gateway is on Spring Boot 3.5, past its free support | Library fixes are applied by hand as version overrides until an upgrade to Spring Boot 4, which `usage-service` already uses |
+| The gateway is on Spring Boot 3.5, past its free support | Library fixes are applied by hand as version overrides until an upgrade to Spring Boot 4, which `usage-service` already uses. Two findings in its Spring Framework 6.2, fixed only in Framework 7, are accepted until 31 March 2027 |
 | The Python service carries optional Azure Monitor tracing (inactive unless `APPLICATIONINSIGHTS_CONNECTION_STRING` is set), which brings a large dependency set | To be redone vendor-neutral, with free tooling |
 
 ## What was done
