@@ -13,7 +13,7 @@ FROM quay.io/debezium/connect:3.7.1.Final AS debezium
 
 # Stage 2: Strimzi's Kafka image. The tag pairs the Strimzi release with the Kafka version: it must match the
 # operator's release and kafka.version in the Helm chart's values.yaml.
-FROM quay.io/strimzi/kafka:1.3.1-kafka-4.3.1
+FROM quay.io/strimzi/kafka:1.3.1-kafka-4.3.2
 
 # The base image runs as user 1001; installing packages and deleting folders needs root, for these steps only.
 USER root
