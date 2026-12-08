@@ -29,6 +29,6 @@ typing_extensions==4.16.0
 # Migrations: Alembic owns the tables (ADR-006, as in python-validator). SQLAlchemy is only Alembic's connection layer
 # here; the service's own SQL goes through psycopg directly.
 alembic==1.20.1
-SQLAlchemy==2.1.9
+SQLAlchemy==2.1.10
 Mako==1.4.3
 MarkupSafe==3.0.4
