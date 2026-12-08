@@ -9,4 +9,4 @@ pytest==9.2.0
 pytest-cov==7.1.0
 rfc3339-validator==0.1.4
 ruff==0.17.6
-schemathesis==4.34.4
+schemathesis==4.35.0

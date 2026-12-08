@@ -66,6 +66,9 @@ updates:
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
+      # opentelemetry-api comes in only through FastAPI. 1.46.0 broke FastAPI 0.165.1's telemetry (get_logger() TypeError
+      # in the API tests, PR #98); held back by hand, as in python-validator, until FastAPI and OpenTelemetry move together.
+      - dependency-name: "opentelemetry-*"
 
   - package-ecosystem: pip
     directory: /e2e

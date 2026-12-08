@@ -10,18 +10,18 @@ psycopg-binary==3.3.9
 # image is the same on every build.
 opentelemetry-api==1.45.2
 # The read endpoint and /health.
-fastapi==0.165.0
+fastapi==0.165.1
 starlette==1.10.0
 uvicorn==0.55.0
 h11==0.16.0
 click==8.5.1
 anyio==4.16.0
-idna==3.20
+idna==3.21
 annotated-doc==0.0.7
 # Settings from environment variables, validated at start-up.
 pydantic==2.14.4
 pydantic_core==2.50.5
-pydantic-settings==2.16.3
+pydantic-settings==2.16.4
 python-dotenv==1.2.4
 annotated-types==0.8.0
 typing-inspection==0.4.5
