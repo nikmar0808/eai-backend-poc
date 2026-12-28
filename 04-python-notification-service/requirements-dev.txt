@@ -10,4 +10,4 @@ mypy==2.5.0
 jsonschema==4.26.0
 rfc3339-validator==0.1.4
 # Throwaway PostgreSQL and Kafka in Docker for the tests (lesson A9).
-testcontainers==4.15.0
+testcontainers==4.16.0
